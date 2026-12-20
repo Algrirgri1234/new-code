@@ -41,6 +41,7 @@ bash new-code/install.sh
 
 - السجل: `tail -f new-code/bot.log`
 - إعادة تشغيل بعد تعديل `.env`: `bash new-code/run.sh`
+- ضبط أو تصليح تيليجرام: `bash new-code/telegram.sh`
 - تحديث لأحدث نسخة: `bash new-code/update.sh` (يحتفظ بإعداداتك وصفقاتك)
 
 **تنبيه:** إذا كنت في Cloud Shell حق أوراكل، فالبوت يشتغل بس وهي مفتوحة، ويوقف إذا انقفلت الجلسة. عشان يشتغل 24 ساعة لازم يكون على سيرفر (Instance).

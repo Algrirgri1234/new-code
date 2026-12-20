@@ -142,17 +142,38 @@ def ask(prompt, default="y"):
     return (a or default).startswith("y")
 
 
+def check_format(tok):
+    """Explains what is wrong with a typed token, or returns '' when it looks right."""
+    if not tok:
+        return "it is empty"
+    if ":" not in tok:
+        return "the colon (:) is missing"
+    left, right = tok.split(":", 1)
+    if not left.isdigit():
+        return "the part before ':' must be numbers only"
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", right):
+        return "the part after ':' has a character a token can't have"
+    if not 30 <= len(right) <= 40:
+        return f"the part after ':' should be about 35 characters, you typed {len(right)}"
+    return ""
+
+
 def main():
     env = read_env()
     token, chat = env.get("TELEGRAM_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
     if token and chat:
         status, why = test_message(token, chat)
-        print(f"Telegram already set ({mask(token)} → {chat}) · test message: {status} {why}")
         if status in ("ok", "network"):
+            print(f"Telegram already set ({mask(token)} -> {chat}) · test message: {status} {why}")
             return
+        print(f"The saved Telegram settings don't work ({why}). Let's set them again.")
+        if "chat" in why.lower():
+            chat = ""
+        else:
+            token = ""
 
-    if not (token and chat):
-        print("Looking for your existing Telegram bot settings on this server…")
+    if not token:
+        print("Looking for your existing Telegram bot settings on this machine…")
         cands = find_existing()
         if cands:
             for i, (tok, ch, path) in enumerate(cands[:5], 1):
@@ -167,12 +188,18 @@ def main():
             if ask(f"Use bot {mask(tok)} with chat {ch or '?'}? [Y/n]: "):
                 token, chat = tok, ch or chat
         else:
-            print("  none found.")
+            print("  none found - type it below.")
 
     last = (token, chat)
-    for attempt in range(3):
+    for attempt in range(6):
         if not token:
-            token = input("Type your Telegram bot token (from BotFather), then Enter: ").strip()
+            print("Get the token from BotFather in Telegram: /mybots -> your bot -> API Token.")
+            token = input("Type your bot token, then Enter: ").strip().replace(" ", "")
+            problem = check_format(token)
+            if problem:
+                print(f"That doesn't look like a bot token ({problem}). It looks like 1234567890:AAH... Try again.")
+                token = ""
+                continue
         if not chat:
             chat = find_chat_id(token)
             if not chat:
@@ -205,9 +232,10 @@ def main():
         elif "chat" in w:
             chat = ""
         else:
+            print("The token is wrong. Check it in BotFather and type it again.")
             token = ""
     write_env({"TELEGRAM_TOKEN": token or last[0], "TELEGRAM_CHAT_ID": chat or last[1]})
-    print(f"⚠️ Saved anyway; fix TELEGRAM_TOKEN / TELEGRAM_CHAT_ID later with: nano {ENV}")
+    print("⚠️ Not working yet. To try again: bash telegram.sh")
 
 
 if __name__ == "__main__":
