@@ -119,6 +119,8 @@ class Bot:
 
     def step(self):
         now = self.clock.now()
+        if self.notifier.maintain(now) and self.last_scan:
+            self.send_status(now)   # Telegram just got connected: show where things stand
         insess = self.in_session(now)
         if self.state.s["position"]:
             self.manage(now, insess)
