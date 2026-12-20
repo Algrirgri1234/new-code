@@ -1,0 +1,102 @@
+"""All settings. Change them in the .env file, not here."""
+import os
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+try:
+    from dotenv import load_dotenv
+    load_dotenv(os.path.join(HERE, ".env"))
+except Exception:
+    pass
+
+
+def _env(key, default=None, cast=str):
+    v = os.getenv(key)
+    if v is None or v.strip() == "":
+        return default
+    v = v.strip()
+    if cast is bool:
+        return v.lower() in ("1", "true", "yes", "on")
+    try:
+        return cast(v)
+    except Exception:
+        return default
+
+
+# The 11 markets from the video, with the leverage the video used on each.
+# (key, display name, type, video leverage, names to look for on the venue)
+MARKETS = [
+    ("BTC", "Bitcoin", "crypto", 40, ["BTC"]),
+    ("ETH", "Ethereum", "crypto", 25, ["ETH"]),
+    ("SOL", "Solana", "crypto", 20, ["SOL"]),
+    ("XRP", "XRP", "crypto", 20, ["XRP"]),
+    ("HYPE", "Hyperliquid", "crypto", 10, ["HYPE"]),
+    ("ZEC", "Zcash", "crypto", 10, ["ZEC"]),
+    ("NEAR", "NEAR", "crypto", 10, ["NEAR"]),
+    ("NVDA", "NVIDIA", "stock", 10, ["NVDA"]),
+    ("XYZ100", "XYZ100 Index", "stock", 30, ["XYZ100", "NDX", "NAS100", "US100"]),
+    ("CL", "WTI Crude Oil", "commodity", 20, ["CL", "WTI", "OIL", "USOIL", "CRUDE"]),
+    ("SILVER", "Silver", "commodity", 25, ["SILVER", "XAG"]),
+]
+
+
+class Config:
+    def __init__(self):
+        # where it trades
+        self.VENUE = _env("VENUE", "paper").lower()            # paper | binance_demo | binance_live
+        self.DATA_SOURCE = _env("DATA_SOURCE", "hyperliquid").lower()  # paper mode only: hyperliquid | binance
+        self.LIVE_TRADING = _env("LIVE_TRADING", False, bool)  # must be true for binance_live
+
+        # money and risk
+        self.START_BALANCE = _env("START_BALANCE", 100.0, float)
+        self.RISK_MODE = _env("RISK_MODE", "video").lower()    # video | safe
+        self.MARGIN_FRACTION = _env("MARGIN_FRACTION", 0.95, float)   # video mode: share of the bankroll used as margin
+        self.MAX_LEVERAGE = _env("MAX_LEVERAGE", 40, int)
+        self.RISK_PER_TRADE_PCT = _env("RISK_PER_TRADE_PCT", 1.0, float)  # safe mode
+        self.SAFE_MAX_LEVERAGE = _env("SAFE_MAX_LEVERAGE", 5, int)        # safe mode
+        self.MIN_SCORE = _env("MIN_SCORE", 70, int)
+        self.HALT_AT_PCT = _env("HALT_AT_PCT", 50.0, float)    # stop opening trades below this % of the start
+        self.MAX_HOLD_MINUTES = _env("MAX_HOLD_MINUTES", 90, int)
+
+        # session (the video ran 22:00 -> 08:00)
+        self.TIMEZONE = _env("TIMEZONE", "Asia/Riyadh")
+        self.SESSION_START = _env("SESSION_START", "22:00")
+        self.SESSION_END = _env("SESSION_END", "08:00")
+        self.ALWAYS_ON = _env("ALWAYS_ON", False, bool)
+        self.CLOSE_AT_SESSION_END = _env("CLOSE_AT_SESSION_END", True, bool)
+
+        # paper-trading realism
+        self.FEE_RATE_PCT = _env("FEE_RATE_PCT", 0.05, float)  # per side, on the full position size
+        self.SLIPPAGE_PCT = _env("SLIPPAGE_PCT", 0.02, float)
+
+        # alerts
+        self.TELEGRAM_TOKEN = _env("TELEGRAM_TOKEN", "")
+        self.TELEGRAM_CHAT_ID = _env("TELEGRAM_CHAT_ID", "")
+        self.SEND_CARDS = _env("SEND_CARDS", True, bool)
+        self.STATUS_MINUTES = _env("STATUS_MINUTES", 60, int)
+
+        # keys
+        self.BINANCE_API_KEY = _env("BINANCE_API_KEY", "")
+        self.BINANCE_API_SECRET = _env("BINANCE_API_SECRET", "")
+        self.ANTHROPIC_API_KEY = _env("ANTHROPIC_API_KEY", "")
+        self.CLAUDE_MODEL = _env("CLAUDE_MODEL", "claude-fable-5-2")
+        use = _env("USE_CLAUDE", None, bool)
+        self.USE_CLAUDE = bool(self.ANTHROPIC_API_KEY) if use is None else (use and bool(self.ANTHROPIC_API_KEY))
+        self.BRAIN_FALLBACK = _env("BRAIN_FALLBACK", "rules").lower()  # rules | skip
+
+        # loop
+        self.TICK_SECONDS = _env("TICK_SECONDS", 15, int)
+        self.TIMEFRAME = "5m"
+        self.CANDLES = 300
+
+        self.MARKETS = MARKETS
+        self.STRATEGY = {}  # overrides for strategy.DEFAULTS
+        self.DATA_DIR = _env("DATA_DIR", HERE)
+
+    @property
+    def venue_label(self):
+        return {
+            "paper": f"paper · {self.DATA_SOURCE} prices",
+            "binance_demo": "Binance demo",
+            "binance_live": "Binance LIVE",
+        }.get(self.VENUE, self.VENUE)

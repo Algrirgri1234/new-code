@@ -1,0 +1,8 @@
+.env
+venv/
+__pycache__/
+state.json
+state.json.tmp
+trades.csv
+bot.log*
+cards/
