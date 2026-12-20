@@ -39,10 +39,11 @@ bash new-code/install.sh
 
 **أوامر تحتاجها:**
 
-- السجل: `sudo journalctl -u perps-desk -f`
-- إيقاف: `sudo systemctl stop perps-desk`
-- إعادة تشغيل بعد تعديل `.env`: `sudo systemctl restart perps-desk`
+- السجل: `tail -f new-code/bot.log`
+- إعادة تشغيل بعد تعديل `.env`: `bash new-code/run.sh`
 - تحديث لأحدث نسخة: `bash new-code/update.sh` (يحتفظ بإعداداتك وصفقاتك)
+
+**تنبيه:** إذا كنت في Cloud Shell حق أوراكل، فالبوت يشتغل بس وهي مفتوحة، ويوقف إذا انقفلت الجلسة. عشان يشتغل 24 ساعة لازم يكون على سيرفر (Instance).
 
 ## الخطوة الثانية: حسابك التجريبي في باينانس
 
