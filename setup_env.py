@@ -142,6 +142,16 @@ def ask(prompt, default="y"):
     return (a or default).startswith("y")
 
 
+def classify(why):
+    """What a Telegram refusal means: 'chat' (wrong chat id), 'start' (press Start / unblock) or 'token'."""
+    w = why.lower()
+    if "to the bot" in w or "to bots" in w or "chat not found" in w or "chat_id" in w:
+        return "chat"
+    if "forbidden" in w or "blocked" in w or "initiate" in w:
+        return "start"
+    return "token"
+
+
 def check_format(tok):
     """Explains what is wrong with a typed token, or returns '' when it looks right."""
     if not tok:
@@ -166,10 +176,11 @@ def main():
         if status in ("ok", "network"):
             print(f"Telegram already set ({mask(token)} -> {chat}) · test message: {status} {why}")
             return
-        print(f"The saved Telegram settings don't work ({why}). Let's set them again.")
-        if "chat" in why.lower():
+        print(f"The saved Telegram settings don't work ({why}). Let's fix them.")
+        kind = classify(why)
+        if kind == "chat":
             chat = ""
-        else:
+        elif kind == "token":
             token = ""
 
     if not token:
@@ -191,6 +202,7 @@ def main():
             print("  none found - type it below.")
 
     last = (token, chat)
+    started = False
     for attempt in range(6):
         if not token:
             print("Get the token from BotFather in Telegram: /mybots -> your bot -> API Token.")
@@ -200,6 +212,9 @@ def main():
                 print(f"That doesn't look like a bot token ({problem}). It looks like 1234567890:AAH... Try again.")
                 token = ""
                 continue
+        if chat and token and chat == token.split(":", 1)[0]:
+            print("That chat id is your bot's own number (the first part of the token), not yours.")
+            chat = ""
         if not chat:
             chat = find_chat_id(token)
             if not chat:
@@ -223,14 +238,18 @@ def main():
             print(f"⚠️ Couldn't reach Telegram right now ({why}). Saved these settings; the bot will use them.")
             return
         print(f"Telegram refused it: {why}")
-        w = why.lower()
-        if "forbidden" in w or "blocked" in w or "initiate" in w:
+        kind = classify(why)
+        if kind == "chat":
+            print("That chat id is wrong (it may be a bot's number). Finding yours…")
+            chat = ""
+        elif kind == "start" and not started:
+            started = True
             try:
                 input("Open your bot in Telegram, press Start (or unblock it), then press Enter here… ")
             except EOFError:
                 pass
-        elif "chat" in w:
-            chat = ""
+        elif kind == "start":
+            chat = ""  # still refused after Start: look the chat id up again
         else:
             print("The token is wrong. Check it in BotFather and type it again.")
             token = ""
