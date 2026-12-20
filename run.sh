@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # (Re)start the bot: as the systemd service when it is installed, otherwise in the background.
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [ -f /etc/systemd/system/perps-desk.service ] && command -v systemctl >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
-  sudo systemctl restart perps-desk && echo "✅ restarted (service)"
+if [ -f /etc/systemd/system/perps-desk.service ] && command -v systemctl >/dev/null 2>&1 && sudo -n true 2>/dev/null \
+   && sudo systemctl restart perps-desk 2>/dev/null; then
+  echo "✅ restarted (service)"
 else
   pkill -f "$DIR/bot.py" 2>/dev/null
   sleep 1

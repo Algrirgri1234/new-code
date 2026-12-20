@@ -87,7 +87,7 @@ EOF
   fi
   STOP="sudo systemctl stop perps-desk"
 else
-  bash "$DIR/run.sh"
+  bash "$DIR/run.sh" || true
   STOP="pkill -f $DIR/bot.py"
 fi
 if [ "$CLOUDSHELL" = 1 ]; then
