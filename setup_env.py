@@ -3,7 +3,6 @@
 It looks for the Telegram settings your existing bot already uses on this server,
 asks you to confirm, then sends a test message. Nothing leaves this server.
 """
-import getpass
 import os
 import re
 import sys
@@ -100,6 +99,20 @@ def find_existing():
     return out
 
 
+def find_chat_id(token):
+    """Reads the bot's recent messages (without consuming them) to find your chat id."""
+    try:
+        r = requests.get(f"https://api.telegram.org/bot{token}/getUpdates", params={"timeout": 0}, timeout=15).json()
+    except Exception:
+        return ""
+    for upd in reversed(r.get("result") or []):
+        for key in ("message", "edited_message", "channel_post", "my_chat_member"):
+            chat = (upd.get(key) or {}).get("chat") or {}
+            if chat.get("id"):
+                return str(chat["id"])
+    return ""
+
+
 def mask(tok):
     return tok[:6] + "…" + tok[-4:]
 
@@ -159,9 +172,19 @@ def main():
     last = (token, chat)
     for attempt in range(3):
         if not token:
-            token = getpass.getpass("Paste your Telegram bot token (hidden while typing), then Enter: ").strip()
+            token = input("Type your Telegram bot token (from BotFather), then Enter: ").strip()
         if not chat:
-            chat = input("Your Telegram chat id (numbers), then Enter: ").strip()
+            chat = find_chat_id(token)
+            if not chat:
+                try:
+                    input("Open your bot in Telegram, send it any message (like hi), then press Enter here... ")
+                except EOFError:
+                    pass
+                chat = find_chat_id(token)
+            if chat:
+                print(f"Found your chat id: {chat}")
+            else:
+                chat = input("Couldn't find it. Type your chat id (numbers), then Enter: ").strip()
         last = (token, chat)
         status, why = test_message(token, chat)
         if status == "ok":

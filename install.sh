@@ -8,7 +8,7 @@ say() { printf "\n\033[1;33m==> %s\033[0m\n" "$1"; }
 
 say "1/6 Python"
 CLOUDSHELL=0
-case "$(hostname)" in *cloudshell*) CLOUDSHELL=1;; esac
+case "${HOSTNAME:-}" in *cloudshell*) CLOUDSHELL=1;; esac
 [ -n "$OCI_CLI_CLOUD_SHELL" ] && CLOUDSHELL=1
 pick_python() {
   PY=""
