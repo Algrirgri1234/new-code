@@ -5,7 +5,7 @@
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="https://github.com/Algrirgri1234/new-code"
 NAME="perps-desk"
-KEY="$HOME/.ssh/perps_desk_ed25519"
+KEY="$HOME/.ssh/perps_desk_rsa"   # RSA, because Cloud Shell runs in FIPS mode and refuses ed25519
 ERR="$(mktemp)"
 say() { printf "\n\033[1;33m==> %s\033[0m\n" "$1"; }
 die() { printf "\n\033[1;31m❌ %s\033[0m\n" "$1"; exit 1; }
@@ -55,7 +55,7 @@ echo "network ready"
 
 say "3/6 SSH key"
 mkdir -p "$HOME/.ssh" && chmod 700 "$HOME/.ssh"
-[ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N "" -f "$KEY" -C perps-desk || die "Could not make an SSH key."
+[ -f "$KEY" ] || ssh-keygen -q -t rsa -b 4096 -N "" -f "$KEY" -C perps-desk || die "Could not make an SSH key."
 echo "key ready"
 
 say "4/6 the free server"
@@ -125,5 +125,5 @@ pkill -f "$DIR/bot.py" 2>/dev/null   # the copy in Cloud Shell isn't needed any 
 printf "\n\033[1;32m✅ Done. Your bot runs 24/7 on your free server (%s).\033[0m\n" "$IP"
 cat <<TXT
 Next: send any message (like hi) to your bot in Telegram. It connects within a minute.
-Later, to reach the server from Cloud Shell:  ssh -i ~/.ssh/perps_desk_ed25519 ubuntu@$IP
+Later, to reach the server from Cloud Shell:  ssh -i ~/.ssh/perps_desk_rsa ubuntu@$IP
 TXT
