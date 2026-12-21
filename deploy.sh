@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Run in Oracle Cloud Shell: update the bot on your server and apply a preset.
-#   bash deploy.sh careful   (or balanced | video)   [fresh] [KEY=VALUE ...] are passed on to preset.sh
+#   bash deploy.sh safest   (or careful | balanced | video)   [fresh] [KEY=VALUE ...] are passed on to preset.sh
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 IP="$(cat "$DIR/.server_ip" 2>/dev/null)"
 [ -n "$IP" ] || { echo "No server address saved - run: bash ~/new-code/server.sh"; exit 1; }
