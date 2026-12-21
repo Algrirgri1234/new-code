@@ -237,3 +237,38 @@ class HyperliquidWS:
             b = book_from_levels(name, t, data.get("levels"), self.depth_bps, "hyperliquid-ws")
             if b:
                 self.out.put(("book", b))
+
+
+def probe(seconds: float = 20.0, coins=("BTC", "ETH")) -> None:
+    """Count raw websocket messages per channel and coin for a few seconds (diagnostics)."""
+    import collections
+    q: "queue.Queue" = queue.Queue()
+    ws = HyperliquidWS({c: c for c in coins}, "1m", q, channels=("l2Book", "trades"), raw=True)
+    ws.start()
+    end = time.time() + seconds
+    counts, gaps, last = collections.Counter(), collections.defaultdict(list), {}
+    while time.time() < end:
+        try:
+            item = q.get(timeout=0.5)
+        except queue.Empty:
+            continue
+        if item[0] != "raw":
+            print("status:", item[1])
+            continue
+        _, ch, data, rt = item
+        coin = data.get("coin") if isinstance(data, dict) else (data[0].get("coin") if data else "?")
+        counts[(ch, coin)] += 1
+        if ch == "l2Book":
+            if coin in last:
+                gaps[coin].append(rt - last[coin])
+            last[coin] = rt
+    ws.stop()
+    for (ch, coin), n in sorted(counts.items()):
+        g = sorted(gaps.get(coin, [])) if ch == "l2Book" else []
+        med = g[len(g) // 2] if g else None
+        print(f"{ch:7} {coin:6} {n:6d} msgs in {seconds:.0f}s" + (f", median gap {med}ms" if med is not None else ""))
+
+
+if __name__ == "__main__":
+    import sys
+    probe(float(sys.argv[1]) if len(sys.argv) > 1 else 20.0)

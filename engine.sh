@@ -123,6 +123,9 @@ UNIT
   unhalt)
     "$PY" -m engine.watchdog unhalt
     ;;
+  probe)
+    "$PY" -m engine.data.hyperliquid "${2:-20}"
+    ;;
   experiments)
     "$PY" -m engine.backtest.registry
     ;;
