@@ -9,6 +9,7 @@ import os
 import time
 
 from .backtest.metrics import fmt
+from .backtest.registry import dataset_hash, record
 from .backtest.walkforward import walk_forward
 from .config import MARKETS, ROOT, load
 from .data.binance import BinanceHistory
@@ -60,6 +61,10 @@ def main() -> None:
             hold = px[ts[-1]] / px[ts[0]] - 1
             print(f"  (BTC buy-and-hold over the same period: {100 * hold:+.1f}%)")
     print("\nstarting equity per window carries over; fees, slippage and funding are included")
+    path = record("walkforward", cfg, bars, funding, res["oos"],
+                  extra={"windows": [{k: v for k, v in w.items()} for w in res["windows"]],
+                         "train_days": args.train, "test_days": args.test, "btc_hold": hold})
+    print(f"saved: {os.path.relpath(path)}  (data {dataset_hash(bars, funding)[:12]})")
 
 
 if __name__ == "__main__":

@@ -2,6 +2,9 @@
 # The new trading engine (paper trading). Run from ~/new-code:
 #   bash engine.sh collect-install   PHASE 1: run the tests, then install and start the data recorder (no trading)
 #   bash engine.sh collect-status    recorder state, today's data quality, last log lines
+#   bash engine.sh watchdog-install  external kill switch as its own service (for when the engine trades)
+#   bash engine.sh halt "why" | unhalt   stop / allow new orders by hand (the venue layer enforces it)
+#   bash engine.sh experiments        list saved research runs with their data and code fingerprints
 #   bash engine.sh test       run the unit tests
 #   bash engine.sh research   download years of Binance data and run the walk-forward test (in the background)
 #   bash engine.sh install    run the tests, then install and start the paper engine as a service
@@ -95,6 +98,34 @@ UNIT
     df -h "$DIR" | tail -1 | awk '{print "disk free: "$4" of "$2}'
     tail -n 6 "$DIR/engine_data/collector.log" 2>/dev/null | grep -v -i token
     ;;
+  watchdog-install)
+    sudo tee /etc/systemd/system/risk-watchdog.service >/dev/null <<UNIT
+[Unit]
+Description=External kill switch (independent of the trading engine)
+After=network-online.target
+
+[Service]
+User=$(whoami)
+WorkingDirectory=$DIR
+ExecStart=$PY -m engine.watchdog
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo systemctl daemon-reload && sudo systemctl enable --now risk-watchdog
+    echo "watchdog: $(systemctl is-active risk-watchdog)"
+    ;;
+  halt)
+    "$PY" -m engine.watchdog halt "${@:2}"
+    ;;
+  unhalt)
+    "$PY" -m engine.watchdog unhalt
+    ;;
+  experiments)
+    "$PY" -m engine.backtest.registry
+    ;;
   status)
     echo "service: $(systemctl is-active quant-engine 2>/dev/null)"
     "$PY" -m engine.app status 2>/dev/null | grep -v "INFO"
@@ -104,6 +135,6 @@ UNIT
     sudo systemctl stop quant-engine && echo "engine stopped"
     ;;
   *)
-    sed -n '2,11p' "$0"
+    sed -n '2,14p' "$0"
     ;;
 esac

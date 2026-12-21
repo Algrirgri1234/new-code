@@ -1,9 +1,12 @@
-"""Market-data files on disk: one folder per UTC day, one gzip file per market and stream.
+"""Market-data files on disk: one folder per UTC day, one file per market and stream.
 
-    md/2026-12-22/BTC.book.jsonl.gz      order book snapshots (top N levels each side)
-    md/2026-12-22/BTC.trades.jsonl.gz    every trade
-    md/2026-12-22/BTC.candles.jsonl.gz   1-minute candles (from REST, for checking)
+    md/2026-12-22/BTC.book.jsonl         order book snapshots (top N levels each side)
+    md/2026-12-22/BTC.trades.jsonl       every trade
+    md/2026-12-22/BTC.candles.jsonl      1-minute candles (from REST, for checking)
     md/2026-12-22/events.jsonl           connects, disconnects, gaps, health
+
+Today's files are plain text (a crash can only tear the last line). Finished days are compressed to .jsonl.gz
+in the background; the plain file is removed only after the .gz is complete.
 
 Each line carries the exchange time `t` and our receive time `rt`. Research must use `rt` to decide what was
 known when (the exchange time can be earlier than the moment we actually had the data).
@@ -14,6 +17,7 @@ import gzip
 import json
 import os
 import shutil
+import subprocess
 import time
 import zlib
 from typing import Dict, Iterator, Optional, Tuple
@@ -37,7 +41,9 @@ class DayFiles:
                 self._open.pop(k).close()
             d = os.path.join(self.root, day)
             os.makedirs(d, exist_ok=True)
-            f = gzip.open(os.path.join(d, f"{market}.{stream}.jsonl.gz"), "at", compresslevel=6)
+            path = os.path.join(d, f"{market}.{stream}.jsonl")
+            _repair_tail(path)
+            f = open(path, "a", buffering=1 << 16)
             self._open[key] = f
         return f
 
@@ -53,6 +59,24 @@ class DayFiles:
     def flush(self) -> None:
         for f in self._open.values():
             f.flush()
+
+    def compress_old(self, today: str, wait: bool = False) -> list:
+        """gzip every plain .jsonl of past days (low priority, in the background)."""
+        started = []
+        for d in self.days():
+            if d >= today:
+                continue
+            p = os.path.join(self.root, d)
+            for name in os.listdir(p):
+                if name.endswith(".jsonl") and name != "events.jsonl":
+                    full = os.path.join(p, name)
+                    if os.path.exists(full + ".gz"):
+                        os.remove(full + ".gz")              # an unfinished earlier attempt
+                    proc = subprocess.Popen(["nice", "-n", "15", "gzip", "-6", full])
+                    started.append(full)
+                    if wait:
+                        proc.wait()
+        return started
 
     def close(self) -> None:
         for f in self._open.values():
@@ -87,12 +111,36 @@ class DayFiles:
         return removed
 
 
-def read_lines(path: str) -> Iterator[dict]:
-    """Read a .jsonl.gz written by append; tolerates a torn end after a crash or power cut."""
-    if not os.path.exists(path):
-        return
+def _repair_tail(path: str) -> None:
+    """After a crash the last line may be cut; start appending on a fresh line."""
     try:
-        with gzip.open(path, "rt") as f:
+        with open(path, "rb+") as f:
+            f.seek(0, os.SEEK_END)
+            if f.tell() == 0:
+                return
+            f.seek(-1, os.SEEK_END)
+            if f.read(1) != b"\n":
+                f.write(b"\n")
+    except FileNotFoundError:
+        pass
+
+
+def data_path(directory: str, market: str, stream: str) -> str:
+    """The readable file for a stream: the plain one if it is still there, else the compressed one."""
+    plain = os.path.join(directory, f"{market}.{stream}.jsonl")
+    return plain if os.path.exists(plain) else plain + ".gz"
+
+
+def read_lines(path: str) -> Iterator[dict]:
+    """Read .jsonl or .jsonl.gz; skips torn lines and stops quietly at a cut-off end."""
+    if not os.path.exists(path):
+        alt = path[:-3] if path.endswith(".gz") else path + ".gz"
+        if not os.path.exists(alt):
+            return
+        path = alt
+    opener = (lambda: gzip.open(path, "rt")) if path.endswith(".gz") else (lambda: open(path))
+    try:
+        with opener() as f:
             for line in f:
                 try:
                     yield json.loads(line)

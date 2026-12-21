@@ -11,3 +11,5 @@ bt.txt
 /data/
 engine_data/
 .pytest_cache/
+experiments/
+research.txt

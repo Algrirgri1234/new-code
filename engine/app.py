@@ -17,7 +17,7 @@ from logging.handlers import RotatingFileHandler
 from . import config as config_mod
 from .config import MARKETS, EngineCfg
 from .core.clock import LiveClock
-from .core.events import TF_MS, Alert, Bar, DataGap, Timer
+from .core.events import TF_MS, Alert, Bar, DataGap, Flatten, Timer
 from .core.portfolio import Portfolio
 from .core.store import StateStore
 from .data.feed import BarAssembler
@@ -25,6 +25,7 @@ from .data.hyperliquid import HyperliquidREST, HyperliquidWS
 from .data.recorder import TickRecorder
 from .recovery import apply_record, empty_state, trim
 from .system import System
+from .watchdog import read_halt
 
 log = logging.getLogger("engine.app")
 
@@ -63,6 +64,7 @@ class PaperEngine:
         self.ws = HyperliquidWS({m: MARKETS[m][0] for m in self.instruments}, tf, self.q)
         self.assembler = BarAssembler(tf, self._backfill, self._on_closed_bar, self._on_gap)
         self.connected = False
+        self.halted = False
         self.last_reconcile = self.last_snapshot = self.last_equity = self.last_funding_hour = 0
         self.started = self.clock.now()
 
@@ -198,6 +200,13 @@ class PaperEngine:
         if self.ws.last_msg_ms and now - self.ws.last_msg_ms > 90_000:
             self.sys.bus.publish(Alert("error", "no market data for 90s", now, "stale"))
         self.funding(now)
+        halt = read_halt(self.cfg.data_dir)
+        if halt and not self.halted:
+            self.halted = True
+            self.sys.bus.publish(Alert("critical", f"external halt: {halt.get('reason')} - closing positions", now, "halt"))
+            self.sys.bus.publish(Flatten(reason=f"external halt: {halt.get('reason')}", t=now))
+        elif not halt:
+            self.halted = False
         if now - self.last_equity >= 60_000:
             self.last_equity = now
             self.sys.mark_equity(now)

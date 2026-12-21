@@ -10,7 +10,7 @@ import os
 import sys
 from typing import Dict, Iterator, List, Optional, Tuple
 
-from .store import read_lines
+from .store import data_path, read_lines
 
 
 def streams(root: str, day: str) -> Dict[str, List[str]]:
@@ -19,9 +19,10 @@ def streams(root: str, day: str) -> Dict[str, List[str]]:
     if not os.path.isdir(d):
         return out
     for name in sorted(os.listdir(d)):
-        if name.endswith(".jsonl.gz"):
+        if (name.endswith(".jsonl") or name.endswith(".jsonl.gz")) and not name.startswith("events"):
             market, stream = name.split(".")[0], name.split(".")[1]
-            out.setdefault(market, []).append(stream)
+            if stream not in out.setdefault(market, []):
+                out[market].append(stream)
     return out
 
 
@@ -40,7 +41,7 @@ def replay(root: str, day: str, markets: Optional[List[str]] = None,
             continue
         for k in ss:
             if k in kinds:
-                iters.append(_tagged(os.path.join(root, day, f"{market}.{k}.jsonl.gz"), market, k))
+                iters.append(_tagged(data_path(os.path.join(root, day), market, k), market, k))
     yield from heapq.merge(*iters, key=lambda x: (x[0], x[1], x[2]))
 
 
@@ -65,7 +66,7 @@ def quality(root: str, day: str) -> Dict[str, dict]:
         minutes, spreads, n_book, n_trade, lag = set(), [], 0, 0, 0
         first = last = None
         if "book" in ss:
-            for r in read_lines(os.path.join(root, day, f"{market}.book.jsonl.gz")):
+            for r in read_lines(data_path(os.path.join(root, day), market, "book")):
                 n_book += 1
                 minutes.add(r["rt"] // 60_000)
                 bid, ask = r["b"][0][0], r["a"][0][0]
@@ -74,9 +75,9 @@ def quality(root: str, day: str) -> Dict[str, dict]:
                 first = r["rt"] if first is None else first
                 last = r["rt"]
         if "trades" in ss:
-            for _ in read_lines(os.path.join(root, day, f"{market}.trades.jsonl.gz")):
+            for _ in read_lines(data_path(os.path.join(root, day), market, "trades")):
                 n_trade += 1
-        span = ((last - first) // 60_000 + 1) if first is not None else 0
+        span = (last // 60_000 - first // 60_000 + 1) if first is not None else 0
         spreads.sort()
         rep[market] = {"books": n_book, "trades": n_trade,
                        "coverage": (len(minutes) / span) if span else 0.0,

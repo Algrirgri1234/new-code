@@ -28,6 +28,7 @@ class PaperVenue:
                  state_path: Optional[str] = None, bar_mode: bool = False):
         self.cfg, self.bus, self.now, self.inst = cfg, bus, now, instruments
         self.state_path, self.bar_mode = state_path, bar_mode
+        self.halt_dir = os.path.dirname(state_path) if state_path else None   # where the watchdog writes HALT
         self.orders: Dict[str, Order] = {}           # every id ever seen (idempotency)
         self.inflight: List[Tuple[int, str]] = []    # (arrival time, client id)
         self.resting: Dict[str, Order] = {}
@@ -51,6 +52,9 @@ class PaperVenue:
             return
         o = copy.deepcopy(order)
         self.orders[o.client_id] = o
+        if self.halt_dir and not o.reduce_only and os.path.exists(os.path.join(self.halt_dir, "HALT")):
+            self._update(o, OrderStatus.REJECTED, "halted by the external kill switch")
+            return
         self.inflight.append((self.now() + self.cfg.latency_ms, o.client_id))
         self._save()
 

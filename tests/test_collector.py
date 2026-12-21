@@ -36,7 +36,7 @@ def test_books_are_throttled_trimmed_and_timestamped(col, tmp_path):
         col.on_message("l2Book", book_msg("BTC", DAY0 + i * 100 - 40), DAY0 + i * 100)
     col.on_message("l2Book", book_msg("BTC", DAY0 + 1000), DAY0 + 1050)
     col.files.flush()
-    rows = list(read_lines(str(tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl.gz")))
+    rows = list(read_lines(str(tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl")))
     assert len(rows) == 2
     assert len(rows[0]["b"]) == 20 and len(rows[0]["a"]) == 20      # top 20 levels kept
     assert rows[0]["rt"] - rows[0]["t"] == 40                     # receive delay kept for research
@@ -47,7 +47,7 @@ def test_trades_dedup_and_no_user_addresses(col, tmp_path):
     col.on_message("trades", msgs, DAY0 + 10)
     col.on_message("trades", msgs, DAY0 + 5000)                   # re-sent after a reconnect
     col.files.flush()
-    rows = list(read_lines(str(tmp_path / "md" / "2025-12-22" / "BTC.trades.jsonl.gz")))
+    rows = list(read_lines(str(tmp_path / "md" / "2025-12-22" / "BTC.trades.jsonl")))
     assert [r["tid"] for r in rows] == [1, 2]
     assert rows[1]["side"] == "sell" and "users" not in rows[0]
 
@@ -56,7 +56,7 @@ def test_bad_and_crossed_books_are_not_recorded(col, tmp_path):
     col.on_message("l2Book", {"coin": "BTC", "time": DAY0, "levels": [[], []]}, DAY0)
     col.on_message("l2Book", book_msg("BTC", DAY0 + 2000, bid=101, ask=100.5), DAY0 + 2000)
     col.files.flush()
-    assert not os.path.exists(tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl.gz")
+    assert not os.path.exists(tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl")
     kinds = [e["type"] for e in events(str(tmp_path / "md"), "2025-12-22")]
     assert "bad_book" in kinds and "crossed_book" in kinds
 
@@ -86,15 +86,32 @@ def test_day_rollover_and_replay_order(col, tmp_path):
     assert seq == [(DAY0 + 86_399_500, "BTC", "book"), (DAY0 + 86_399_800, "NVDA", "trades")]
 
 
-def test_torn_gzip_tail_is_tolerated(col, tmp_path):
+def test_crash_mid_line_then_restart_keeps_everything(col, tmp_path):
     for i in range(5):
         col.on_message("l2Book", book_msg("BTC", DAY0 + i * 2000), DAY0 + i * 2000)
     col.files.close()
-    p = tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl.gz"
-    data = p.read_bytes()
-    p.write_bytes(data[:-7])                                      # power cut mid-write
+    p = tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl"
+    p.write_bytes(p.read_bytes()[:-7])                          # power cut in the middle of a line
+    files2 = DayFiles(str(tmp_path / "md"))                     # restart, same day
+    c2 = Collector(files2, NAMES, book_every_ms=1000)
+    for i in range(5, 7):
+        c2.on_message("l2Book", book_msg("BTC", DAY0 + i * 2000), DAY0 + i * 2000)
+    files2.flush()
     rows = list(read_lines(str(p)))
-    assert 0 < len(rows) <= 5
+    assert [r["rt"] for r in rows] == [DAY0 + i * 2000 for i in (0, 1, 2, 3, 5, 6)]   # only the torn one lost
+
+
+def test_finished_days_are_compressed_and_still_readable(col, tmp_path):
+    for i in range(0, 120, 2):
+        col.on_message("l2Book", book_msg("BTC", DAY0 + i * 1000), DAY0 + i * 1000)
+    col.files.close()
+    root = str(tmp_path / "md")
+    before = quality(root, "2025-12-22")["BTC"]
+    col.files.compress_old("2025-12-23", wait=True)
+    names = os.listdir(os.path.join(root, "2025-12-22"))
+    assert "BTC.book.jsonl.gz" in names and "BTC.book.jsonl" not in names
+    assert quality(root, "2025-12-22")["BTC"] == before
+    assert len(list(replay(root, "2025-12-22"))) == 60
 
 
 def test_candles_written_once(col, tmp_path):

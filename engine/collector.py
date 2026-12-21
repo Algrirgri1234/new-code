@@ -54,7 +54,7 @@ class Service:
         if self.candle_seen.get("_day") != day:
             self.candle_seen = {"_day": day}
             for m in self.coins:
-                self.candle_seen[m] = {r["t"] for r in read_lines(os.path.join(self.root, day, f"{m}.candles.jsonl.gz"))}
+                self.candle_seen[m] = {r["t"] for r in read_lines(os.path.join(self.root, day, f"{m}.candles.jsonl"))}
 
     def candles(self, now: int) -> None:
         day = day_of(now)
@@ -85,6 +85,7 @@ class Service:
         self.bus.publish(Alert("info", text, _now(), f"report-{day}"))
 
     def run(self) -> None:
+        self.files.compress_old(day_of(_now()))     # anything left plain from earlier days
         self.ws.start()
         self.files.event({"type": "start", "markets": list(self.coins)}, _now())
         self.bus.publish(Alert("info", f"data recorder started · {len(self.coins)} markets · order book "
@@ -136,6 +137,8 @@ class Service:
             self.files.flush()
             self.report(L["report_day"])
             L["report_day"] = today
+            self.files.close()                       # yesterday's files are finished...
+            self.files.compress_old(today)           # ...so compress them in the background
 
 
 def _now() -> int:
