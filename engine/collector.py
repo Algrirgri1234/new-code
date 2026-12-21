@@ -10,7 +10,6 @@ import logging
 import os
 import queue
 import shutil
-import sys
 import time
 
 from . import config as config_mod

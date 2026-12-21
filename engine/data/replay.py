@@ -90,7 +90,11 @@ def main() -> None:
     from ..config import load
     cfg = load()
     root = os.path.join(cfg.data_dir, "md")
-    day = sys.argv[1] if len(sys.argv) > 1 else sorted(os.listdir(root))[-1]
+    days = sorted(d for d in os.listdir(root) if len(d) == 10 and d[4] == "-") if os.path.isdir(root) else []
+    if not days:
+        print("no data recorded yet")
+        return
+    day = sys.argv[1] if len(sys.argv) > 1 else days[-1]
     rep = quality(root, day)
     gaps = [e for e in events(root, day) if e.get("type") == "gap"]
     print(f"{day}: {len(rep)} markets, {len(gaps)} gaps ({sum(g.get('seconds', 0) for g in gaps):.0f}s total)")
