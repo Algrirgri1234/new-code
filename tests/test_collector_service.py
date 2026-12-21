@@ -53,7 +53,7 @@ def test_service_records_reports_and_rolls_over(tmp_path, monkeypatch):
     s.tick()
     root = os.path.join(str(tmp_path), "md")
     q = quality(root, "2025-12-22")["BTC"]
-    assert q["books"] == 30 and q["trades"] == 30
+    assert q["book5"] == 30 and q["trades"] == 30
     d = os.path.join(root, "2025-12-22")
     assert os.path.exists(os.path.join(d, "BTC.candles.jsonl")) or os.path.exists(os.path.join(d, "BTC.candles.jsonl.gz"))
     assert any("data report 2025-12-22" in t for t in sent)

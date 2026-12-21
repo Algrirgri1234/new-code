@@ -26,7 +26,7 @@ log = logging.getLogger("engine.collector")
 KEEP_DAYS = int(os.getenv("MD_KEEP_DAYS", "14"))
 MIN_FREE = float(os.getenv("MD_MIN_FREE_GB", "3")) * 1e9
 BOOK_LEVELS = int(os.getenv("MD_BOOK_LEVELS", "20"))
-BOOK_EVERY_MS = int(os.getenv("MD_BOOK_EVERY_MS", "1000"))
+BOOK_EVERY_MS = int(os.getenv("MD_BOOK_EVERY_MS", "0"))   # 0 = keep every snapshot the exchange sends
 
 
 class Service:
@@ -46,7 +46,7 @@ class Service:
         self.col = Collector(self.files, {c: m for m, c in self.coins.items()}, BOOK_LEVELS, BOOK_EVERY_MS,
                              alert=lambda lvl, text, key: self.bus.publish(Alert(lvl, text, _now(), key)))
         self.q: "queue.Queue" = queue.Queue()
-        self.ws = HyperliquidWS(self.coins, "1m", self.q, channels=("l2Book", "trades"), raw=True)
+        self.ws = HyperliquidWS(self.coins, "1m", self.q, channels=("l2Book", "l2BookFast", "bbo", "trades"), raw=True)
         self.candle_seen = {}
         self.last = {"flush": 0, "check": 0, "candles": 0, "prune": 0, "report_day": day_of(_now())}
 
@@ -88,9 +88,9 @@ class Service:
         self.files.compress_old(day_of(_now()))     # anything left plain from earlier days
         self.ws.start()
         self.files.event({"type": "start", "markets": list(self.coins)}, _now())
-        self.bus.publish(Alert("info", f"data recorder started · {len(self.coins)} markets · order book "
-                                       f"{BOOK_LEVELS} levels every {BOOK_EVERY_MS / 1000:g}s + every trade · "
-                                       f"no trading", _now(), "start"))
+        self.bus.publish(Alert("info", f"data recorder started · {len(self.coins)} markets · best bid/ask on every "
+                                       f"change, order book 5 levels (~0.5s) and {BOOK_LEVELS} levels (exchange pace), "
+                                       f"every trade · no trading", _now(), "start"))
         try:
             while True:
                 self.tick()

@@ -14,7 +14,7 @@ log = logging.getLogger("engine.data.collector")
 
 
 class Collector:
-    def __init__(self, files: DayFiles, coin_to_name: Dict[str, str], book_levels: int = 20, book_every_ms: int = 1000,
+    def __init__(self, files: DayFiles, coin_to_name: Dict[str, str], book_levels: int = 20, book_every_ms: int = 0,
                  silence_ms: int = 60_000, alert: Optional[Callable[[str, str, str], None]] = None):
         self.files, self.names = files, coin_to_name
         self.book_levels, self.book_every_ms, self.silence_ms = book_levels, book_every_ms, silence_ms
@@ -31,19 +31,25 @@ class Collector:
     def on_message(self, channel: str, data, rt: int) -> None:
         if channel == "l2Book":
             self._book(data, rt)
+        elif channel == "bbo":
+            self._bbo(data, rt)
         elif channel == "trades":
             self._trades(data, rt)
 
     def _book(self, data: dict, rt: int) -> None:
+        """Two book feeds arrive on the same channel: 5 levels about every 0.5 s ("book5") and 20 levels every
+        few seconds ("book"). They are told apart by depth and stored separately."""
         name = self.names.get(data.get("coin"))
         if not name:
             return
         self._seen(name, rt)
-        if rt - self.last_book.get(name, -10**15) < self.book_every_ms:
-            return
         levels = data.get("levels") or [[], []]
         if len(levels) < 2 or not levels[0] or not levels[1]:
             self.files.event({"type": "bad_book", "market": name}, rt)
+            return
+        stream = "book" if max(len(levels[0]), len(levels[1])) > 5 else "book5"
+        key = f"{name}.{stream}"
+        if rt - self.last_book.get(key, -10**15) < self.book_every_ms:
             return
         t = int(data.get("time") or rt)
         bids = [[float(x["px"]), float(x["sz"]), int(x.get("n", 0))] for x in levels[0][:self.book_levels]]
@@ -51,10 +57,26 @@ class Collector:
         if bids[0][0] >= asks[0][0]:
             self.files.event({"type": "crossed_book", "market": name, "bid": bids[0][0], "ask": asks[0][0]}, rt)
             return
-        self.last_book[name] = rt
+        self.last_book[key] = rt
         self.max_lag_ms[name] = max(self.max_lag_ms.get(name, 0), rt - t)
-        self.files.write(name, "book", {"t": t, "rt": rt, "b": bids, "a": asks}, rt)
-        self.counts[_day(rt)][f"{name}.book"] += 1
+        self.files.write(name, stream, {"t": t, "rt": rt, "b": bids, "a": asks}, rt)
+        self.counts[_day(rt)][key] += 1
+
+    def _bbo(self, data: dict, rt: int) -> None:
+        name = self.names.get(data.get("coin"))
+        if not name:
+            return
+        self._seen(name, rt)
+        bbo = data.get("bbo") or [None, None]
+        if len(bbo) < 2 or not bbo[0] or not bbo[1]:
+            return                                          # one side empty: nothing to record
+        bid, ask = float(bbo[0]["px"]), float(bbo[1]["px"])
+        if bid >= ask:
+            self.files.event({"type": "crossed_book", "market": name, "bid": bid, "ask": ask, "feed": "bbo"}, rt)
+            return
+        self.files.write(name, "bbo", {"t": int(data.get("time") or rt), "rt": rt, "bid": bid, "bsz": float(bbo[0]["sz"]),
+                                       "ask": ask, "asz": float(bbo[1]["sz"])}, rt)
+        self.counts[_day(rt)][f"{name}.bbo"] += 1
 
     def _trades(self, data, rt: int) -> None:
         for tr in data or []:

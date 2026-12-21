@@ -138,3 +138,18 @@ def test_quality_report(col, tmp_path):
     q = quality(str(tmp_path / "md"), "2025-12-22")["BTC"]
     assert q["books"] == 300 and q["coverage"] == 1.0
     assert q["spread_bps_median"] == pytest.approx(10.0, rel=0.01) and q["max_delay_ms"] == 30
+
+
+def test_fast_book_deep_book_and_bbo_are_separate_streams(tmp_path):
+    files = DayFiles(str(tmp_path / "md"))
+    c = Collector(files, NAMES)                                   # default: keep every snapshot
+    for i in range(4):
+        c.on_message("l2Book", book_msg("BTC", DAY0 + i * 500, levels=5), DAY0 + i * 500 + 20)
+    c.on_message("l2Book", book_msg("BTC", DAY0 + 2000, levels=20), DAY0 + 2050)
+    c.on_message("bbo", {"coin": "BTC", "time": DAY0 + 10, "bbo": [{"px": "100", "sz": "2", "n": 1},
+                                                                  {"px": "100.2", "sz": "1", "n": 1}]}, DAY0 + 30)
+    c.on_message("bbo", {"coin": "BTC", "time": DAY0 + 11, "bbo": [None, {"px": "100.2", "sz": "1", "n": 1}]}, DAY0 + 31)
+    files.flush()
+    q = quality(str(tmp_path / "md"), "2025-12-22")["BTC"]
+    assert (q["book5"], q["books"], q["bbo"]) == (4, 1, 1)
+    assert q["spread_bps_median"] == pytest.approx(20.0, rel=0.01)   # from the bbo feed
