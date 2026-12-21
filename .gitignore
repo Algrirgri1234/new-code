@@ -7,3 +7,4 @@ trades.csv
 bot.log*
 cards/
 .server_ip
+bt.txt
