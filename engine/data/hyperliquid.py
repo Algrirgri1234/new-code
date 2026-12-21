@@ -161,7 +161,11 @@ class HyperliquidWS:
             if "candle" in self.channels:
                 yield {"type": "candle", "coin": coin, "interval": self.tf}
             if "l2Book" in self.channels:
-                yield {"type": "l2Book", "coin": coin}
+                yield {"type": "l2Book", "coin": coin}                   # 20 levels, throttled by the exchange
+            if "l2BookFast" in self.channels:
+                yield {"type": "l2Book", "coin": coin, "fast": True}     # 5 levels, more often
+            if "bbo" in self.channels:
+                yield {"type": "bbo", "coin": coin}                      # best bid/ask when it changes
             if "trades" in self.channels:
                 yield {"type": "trades", "coin": coin}
 
@@ -217,7 +221,7 @@ class HyperliquidWS:
     def _handle(self, m: dict):
         ch, data = m.get("channel"), m.get("data")
         if self.raw:                       # collector: every message as received, with our own receive time
-            if ch in ("l2Book", "trades", "candle"):
+            if ch in ("l2Book", "trades", "candle", "bbo"):
                 self.out.put(("raw", ch, data, int(time.time() * 1000)))
             return
         if ch == "candle" and isinstance(data, dict):
@@ -243,7 +247,7 @@ def probe(seconds: float = 20.0, coins=("BTC", "ETH")) -> None:
     """Count raw websocket messages per channel and coin for a few seconds (diagnostics)."""
     import collections
     q: "queue.Queue" = queue.Queue()
-    ws = HyperliquidWS({c: c for c in coins}, "1m", q, channels=("l2Book", "trades"), raw=True)
+    ws = HyperliquidWS({c: c for c in coins}, "1m", q, channels=("l2Book", "l2BookFast", "bbo", "trades"), raw=True)
     ws.start()
     end = time.time() + seconds
     counts, gaps, last = collections.Counter(), collections.defaultdict(list), {}
@@ -257,16 +261,18 @@ def probe(seconds: float = 20.0, coins=("BTC", "ETH")) -> None:
             continue
         _, ch, data, rt = item
         coin = data.get("coin") if isinstance(data, dict) else (data[0].get("coin") if data else "?")
-        counts[(ch, coin)] += 1
         if ch == "l2Book":
-            if coin in last:
-                gaps[coin].append(rt - last[coin])
-            last[coin] = rt
+            ch = f"l2Book{len((data.get('levels') or [[]])[0])}"          # l2Book20 / l2Book5
+        counts[(ch, coin)] += 1
+        key = (ch, coin)
+        if key in last:
+            gaps[key].append(rt - last[key])
+        last[key] = rt
     ws.stop()
     for (ch, coin), n in sorted(counts.items()):
-        g = sorted(gaps.get(coin, [])) if ch == "l2Book" else []
+        g = sorted(gaps.get((ch, coin), []))
         med = g[len(g) // 2] if g else None
-        print(f"{ch:7} {coin:6} {n:6d} msgs in {seconds:.0f}s" + (f", median gap {med}ms" if med is not None else ""))
+        print(f"{ch:9} {coin:6} {n:6d} msgs in {seconds:.0f}s" + (f", median gap {med}ms" if med is not None else ""))
 
 
 if __name__ == "__main__":
