@@ -221,7 +221,14 @@ class PaperVenue:
             raise RuntimeError(f"no price for {m.name}")
         return cs[-1].c
 
-    def open_position(self, m, side, notional, lev, sl_pct, tp_pct):
+    def open_position(self, m, side, notional, lev, sl_pct, tp_pct, limit=None):
+        if limit:       # resting entry order: filled later in poll_position, or cancelled when it expires
+            now = self.now_ms()
+            lim = limit["price"]
+            return {"pending": True, "limit": lim, "entry": lim, "qty": notional / lim, "notional": notional,
+                    "lev": lev, "sl": limit["sl"], "tp": limit["tp"], "fee_open": 0.0, "opened_ms": now,
+                    "expires_ms": now + self.cfg.LIMIT_WAIT_MIN * 60_000, "entry_bar_ms": now - now % 60_000,
+                    "last_px": lim}
         px = self.last_price(m)
         slip = self.cfg.SLIPPAGE_PCT / 100
         entry = px * (1 + slip) if side == "long" else px * (1 - slip)
@@ -241,20 +248,40 @@ class PaperVenue:
             return None
         pos["last_px"] = cs[-1].c
         long = pos["side"] == "long"
+        through = self.cfg.SLIPPAGE_PCT / 100   # a resting order only counts as filled when price trades through it
+        if pos.get("pending"):
+            lim = pos["limit"]
+            for c in cs:
+                if c.t < pos["entry_bar_ms"]:
+                    continue
+                if (long and c.l <= lim * (1 - through)) or (not long and c.h >= lim * (1 + through)):
+                    pos.update(pending=False, entry=lim, qty=pos["notional"] / lim, limit_fill=True,
+                               fee_open=pos["notional"] * self.cfg.MAKER_FEE_PCT / 100, entry_bar_ms=c.t)
+                    return {"filled": True}
+            if self.now_ms() >= pos["expires_ms"]:
+                return {"cancelled": True}
+            return None
+        tp_hit = pos["tp"] * ((1 + through) if long else (1 - through)) if pos.get("limit_fill") else pos["tp"]
         for c in cs:
             if c.t < pos["entry_bar_ms"]:
                 continue
-            # in the entry minute we can't know what came before the fill, so only its close counts
-            hi, lo = (c.c, c.c) if c.t == pos["entry_bar_ms"] else (c.h, c.l)
+            if c.t == pos["entry_bar_ms"]:
+                # entry minute: we can't know what came before the fill. A market fill checks only the close;
+                # a limit fill (price came to us) also takes the stop if the low/high reached it.
+                hi, lo = c.c, c.c
+                if pos.get("limit_fill"):
+                    hi, lo = (c.c, c.l) if long else (c.h, c.c)
+            else:
+                hi, lo = c.h, c.l
             if long:
                 if lo <= pos["sl"]:
                     return self._exit(pos, pos["sl"], "stop hit")
-                if hi >= pos["tp"]:
+                if hi >= tp_hit:
                     return self._exit(pos, pos["tp"], "take profit")
             else:
                 if hi >= pos["sl"]:
                     return self._exit(pos, pos["sl"], "stop hit")
-                if lo <= pos["tp"]:
+                if lo <= tp_hit:
                     return self._exit(pos, pos["tp"], "take profit")
         return None
 
@@ -264,9 +291,10 @@ class PaperVenue:
     def _exit(self, pos, px, reason):
         slip = self.cfg.SLIPPAGE_PCT / 100
         long = pos["side"] == "long"
-        exit_px = px * (1 - slip) if long else px * (1 + slip)
+        maker = pos.get("limit_fill") and reason == "take profit"     # resting take-profit order
+        exit_px = px if maker else (px * (1 - slip) if long else px * (1 + slip))
         gross = (exit_px - pos["entry"]) * pos["qty"] * (1 if long else -1)
-        fee_close = exit_px * pos["qty"] * self.cfg.FEE_RATE_PCT / 100
+        fee_close = exit_px * pos["qty"] * (self.cfg.MAKER_FEE_PCT if maker else self.cfg.FEE_RATE_PCT) / 100
         margin = pos["notional"] / pos["lev"]
         pnl = max(gross - pos["fee_open"] - fee_close, -margin)   # isolated margin: can't lose more than the margin
         return {"exit": exit_px, "pnl": pnl, "reason": reason, "fees": pos["fee_open"] + fee_close}
@@ -334,7 +362,7 @@ class BinanceVenue:
                 continue
         raise RuntimeError(f"could not set leverage on {sym}")
 
-    def open_position(self, m, side, notional, lev, sl_pct, tp_pct):
+    def open_position(self, m, side, notional, lev, sl_pct, tp_pct, limit=None):
         sym = m.symbol
         lev = self._prepare(sym, lev)
         px = self.last_price(m)

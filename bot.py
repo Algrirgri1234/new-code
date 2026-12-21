@@ -96,6 +96,9 @@ class Bot:
             if busy and not self.state.s["position"]:
                 self.notifier.text(f"⚠️ positions already open on the account: {', '.join(busy)}. "
                                    f"The bot won't touch them, but close them before testing.")
+        self.use_limit = self.cfg.ORDER_TYPE == "limit" and self.venue.name == "paper"
+        if self.cfg.ORDER_TYPE == "limit" and not self.use_limit:
+            self.notifier.text("ℹ️ limit orders work on the paper venue only for now - using market orders here.")
         kinds = sorted({m.kind for m in self.markets.values()})
         max_lev = max(m.leverage for m in self.markets.values())
         decider = f"Claude ({self.cfg.CLAUDE_MODEL})" if self.brain else "rules"
@@ -109,6 +112,9 @@ class Bot:
             f"› risk  max {max_lev}× · stop on every trade · mode {self.cfg.RISK_MODE} ✓\n"
             f"› speed  {self.cfg.SPEED} · {self.cfg.TIMEFRAME} candles · max hold {self.cfg.MAX_HOLD_MINUTES} min ✓\n"
             f"› trend  {('rating ' + self.cfg.TREND_RATING + ' on ' + '/'.join(self.cfg.TREND_TFS)) if self.cfg.TREND_RATING != 'off' else 'off'} ✓\n"
+            f"› orders  {'limit (lower fee) · wait ' + str(self.cfg.LIMIT_WAIT_MIN) + ' min' if self.use_limit else 'market'}"
+            f" · risk {self.cfg.RISK_PER_TRADE_PCT:g}%/trade"
+            + (f" · night stop -{self.cfg.SESSION_STOP_PCT:g}%" if self.cfg.SESSION_STOP_PCT else "") + " ✓\n"
             f"session {sess} · bankroll ${self.state.s['bankroll']:,.2f}"
         )
         steps = 0
@@ -268,8 +274,14 @@ class Bot:
         s = self.state.s
         bank = s["bankroll"]
         lev = sig.leverage
-        sl_pct = abs(sig.price - sig.sl) / sig.price
-        tp_pct = abs(sig.tp - sig.price) / sig.price
+        limit = None
+        if getattr(self, "use_limit", False):
+            off = self.cfg.LIMIT_OFFSET_R * abs(sig.price - sig.sl)
+            lp = sig.price - off if sig.side == "long" else sig.price + off
+            limit = {"price": lp, "sl": sig.sl, "tp": sig.tp}
+        ref = limit["price"] if limit else sig.price
+        sl_pct = abs(ref - sig.sl) / ref
+        tp_pct = abs(sig.tp - ref) / ref
         if self.cfg.RISK_MODE == "safe":
             lev = max(1, min(lev, self.cfg.SAFE_MAX_LEVERAGE))
             notional = min(bank * self.cfg.RISK_PER_TRADE_PCT / 100 / sl_pct, bank * lev)
@@ -279,7 +291,7 @@ class Bot:
             log.info("position too small (%.2f), skipping", notional)
             return
         try:
-            fill = self.venue.open_position(m, sig.side, notional, lev, sl_pct, tp_pct)
+            fill = self.venue.open_position(m, sig.side, notional, lev, sl_pct, tp_pct, limit=limit)
         except Exception as e:
             log.exception("open failed")
             self.notifier.text(f"⚠️ could not open {m.name} {sig.side}: {str(e)[:300]}")
@@ -288,18 +300,41 @@ class Bot:
                    opened_ts=now, **fill)
         pos["margin"] = pos["notional"] / pos["lev"]
         s["position"] = pos
-        self.event(now, "OPEN", m.name, f"{sig.side.upper()} {pos['lev']}× · stop set", MUTEDC)
+        if pos.get("pending"):
+            self.event(now, "LIMIT", m.name, f"{sig.side.upper()} order at {fmt_px(pos['limit'])}", MUTEDC)
+            log.info("limit %s %s at %s, waiting up to %s min", m.name, sig.side, pos["limit"], self.cfg.LIMIT_WAIT_MIN)
+            self.state.save()
+            return
+        self.announce_open(pos, now)
+
+    def announce_open(self, pos, now):
+        name, side = pos["market"], pos["side"]
+        self.event(now, "OPEN", name, f"{side.upper()} {pos['lev']}× · stop set", MUTEDC)
         self.state.save()
-        caption = (f"OPEN {m.name} {sig.side.upper()} {pos['lev']}× · stop set\n"
+        caption = (f"OPEN {name} {side.upper()} {pos['lev']}× · stop set"
+                   + (" · limit fill" if pos.get("limit_fill") else "") + "\n"
                    f"entry {fmt_px(pos['entry'])} · SL {fmt_px(pos['sl'])} · TP {fmt_px(pos['tp'])}\n"
                    f"size {fmt_px(pos['notional'])} · margin {fmt_px(pos['margin'])}\n"
-                   f"score {sig.score}% · {sig.reason}"
-                   + (f"\ntrend {self.trend_text(m.name)}" if self.ratings.get(m.name) else ""))
-        self.send_card(now, caption, focus=m.name)
+                   f"score {pos['score']}% · {pos['reason']}"
+                   + (f"\ntrend {self.trend_text(name)}" if self.ratings.get(name) else ""))
+        self.send_card(now, caption, focus=name)
 
     def manage(self, now, insess):
         pos = self.state.s["position"]
         ex = self.venue.poll_position(pos)
+        if ex and ex.get("filled"):
+            pos["opened_ts"] = now                  # the hold timer starts at the fill
+            self.announce_open(pos, now)
+            return
+        if ex and ex.get("cancelled") or (pos.get("pending") and self.cfg.CLOSE_AT_SESSION_END and not insess):
+            self.state.s["position"] = None
+            self.event(now, "MISS", pos["market"], "limit not filled · cancelled", MUTEDC)
+            log.info("limit %s not filled, cancelled", pos["market"])
+            self.state.save()
+            return
+        if pos.get("pending"):
+            self.state.save()
+            return
         if ex is None:
             held_min = (now - pos["opened_ts"]) / 60
             if held_min >= self.cfg.MAX_HOLD_MINUTES:
