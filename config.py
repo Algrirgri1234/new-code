@@ -86,17 +86,32 @@ class Config:
 
         # loop
         self.TICK_SECONDS = _env("TICK_SECONDS", 15, int)
-        self.TIMEFRAME = "5m"
-        self.CANDLES = 300
-
         self.MARKETS = MARKETS
-        self.STRATEGY = {}  # overrides for strategy.DEFAULTS
+
+        # speed: fast = 1-minute candles and quick trades like the video, normal = 5-minute candles
+        self.SPEED = _env("SPEED", "fast").lower()
+        if self.SPEED == "fast":
+            self.TIMEFRAME = "1m"
+            self.CANDLES = 360                      # 6 hours of 1-minute candles
+            self.MIN_SCORE = _env("FAST_MIN_SCORE", 65, int)
+            self.MAX_HOLD_MINUTES = _env("FAST_MAX_HOLD_MINUTES", 30, int)
+            self.OI_WINDOW_MIN = 5
+            self.STRATEGY = dict(pivot_left=3, pivot_right=3, sweep_lookback=2, min_level_age=5,
+                                 sl_buffer_atr=0.2, min_sl_pct=0.08, tp_min_r=1.0, tp_default_r=1.5,
+                                 tp_max_r=2.5, profile_bars=180, chart_bars=90)
+        else:
+            self.TIMEFRAME = "5m"
+            self.CANDLES = 300
+            self.OI_WINDOW_MIN = 15
+            self.STRATEGY = {}
+        # fee guard: skip a setup whose target is closer than 2 round trips of fees
+        self.STRATEGY["min_tp_pct"] = 2 * 2 * self.FEE_RATE_PCT
         self.DATA_DIR = _env("DATA_DIR", HERE)
 
     @property
     def venue_label(self):
         return {
-            "paper": f"paper · {self.DATA_SOURCE} prices",
+            "paper": f"paper · {self.DATA_SOURCE} prices",  # noqa
             "binance_demo": "Binance demo",
             "binance_live": "Binance LIVE",
         }.get(self.VENUE, self.VENUE)

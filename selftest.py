@@ -108,7 +108,8 @@ class SyntheticData:
 
 def run():
     tmp = tempfile.mkdtemp(prefix="selftest_")
-    os.environ.update({"DATA_DIR": tmp, "TELEGRAM_TOKEN": "", "ANTHROPIC_API_KEY": "", "VENUE": "paper"})
+    os.environ.update({"DATA_DIR": tmp, "TELEGRAM_TOKEN": "", "ANTHROPIC_API_KEY": "", "VENUE": "paper",
+                       "SPEED": os.environ.get("SELFTEST_SPEED", "normal")})
     from config import Config
     import bot as botmod
     from notify import Notifier

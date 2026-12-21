@@ -266,6 +266,12 @@ def analyze(m: MarketInfo, candles: List[Candle], ctx: Optional[Ctx],
         tp = max(targets) if targets else price - p["tp_default_r"] * risk
         tp = max(tp, price - p["tp_max_r"] * risk)
 
+    tp_pct = abs(tp - price) / price * 100
+    if tp_pct < p.get("min_tp_pct", 0):
+        sig.score = min(score, 50)
+        sig.reason = f"target {tp_pct:.2f}% too close to cover fees"
+        return sig
+
     sl_frac = risk / price
     lev = max(1, min(m.leverage, int(p["liq_safety"] / sl_frac)))
     rr = abs(tp - price) / risk

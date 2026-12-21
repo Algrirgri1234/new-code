@@ -28,9 +28,8 @@ from card import fmt_pnl, fmt_px
 from config import Config
 from notify import Notifier
 from state import State
-from venues import RealClock, make_venue
+from venues import INTERVAL_MS, RealClock, make_venue
 
-FIVE_MIN = 300_000
 log = logging.getLogger("bot")
 
 
@@ -66,6 +65,7 @@ class Bot:
         self.last_error_alert = 0.0
         self.brain_failed_alerted = False
         self.who = "Claude" if brain else "Bot"
+        self.tf_ms = INTERVAL_MS[cfg.TIMEFRAME]
 
     # ------------------------------------------------------------ time
     def local(self, ts=None):
@@ -104,6 +104,7 @@ class Bot:
             + (f"\n   (not on this venue: {', '.join(missing)})" if missing else "") + "\n"
             f"› read  funding · OI · entry & stop clusters ✓\n"
             f"› risk  max {max_lev}× · stop on every trade · mode {self.cfg.RISK_MODE} ✓\n"
+            f"› speed  {self.cfg.SPEED} · {self.cfg.TIMEFRAME} candles · max hold {self.cfg.MAX_HOLD_MINUTES} min ✓\n"
             f"session {sess} · bankroll ${self.state.s['bankroll']:,.2f}"
         )
         steps = 0
@@ -130,7 +131,7 @@ class Bot:
             self.on_session_start(now)
         self.was_in_session = insess
 
-        bucket = int((now * 1000 - 5000) // FIVE_MIN)   # 5 s after each 5-minute candle closes
+        bucket = int((now * 1000 - 5000) // self.tf_ms)   # 5 s after each candle closes
         if bucket != self.last_bucket:
             self.last_bucket = bucket
             self.scan(now)
@@ -147,7 +148,8 @@ class Bot:
             self.notifier.text(f"⚠️ error: {type(e).__name__}: {str(e)[:300]}")
 
     # ------------------------------------------------------------ scanning
-    def oi_change(self, key, now, minutes=15):
+    def oi_change(self, key, now, minutes=None):
+        minutes = minutes or self.cfg.OI_WINDOW_MIN
         h = self.oi_hist.get(key) or []
         if len(h) < 2:
             return None
@@ -176,7 +178,7 @@ class Bot:
             except Exception as e:
                 log.warning("candles %s failed: %s", k, e)
                 continue
-            cs = [c for c in cs if c.t + FIVE_MIN <= now_ms]   # closed candles only
+            cs = [c for c in cs if c.t + self.tf_ms <= now_ms]   # closed candles only
             if len(cs) < 60:
                 continue
             self.candles[k] = cs
@@ -396,7 +398,7 @@ class Bot:
         if focus and focus in self.markets and focus in self.candles:
             m = self.markets[focus]
             sig = sig_by.get(focus)
-            cs = self.candles[focus][-72:]
+            cs = self.candles[focus][-self.cfg.STRATEGY.get("chart_bars", 72):]
             c = self.ctxs.get(focus)
             price = (pos or {}).get("last_px") if pos and pos["market"] == focus else None
             price = price or (c.mark if c else cs[-1].c)
@@ -408,7 +410,7 @@ class Bot:
             t0 = cs[0].t
 
             def idx(ms):
-                return max(0, min(len(cs) - 1, int((ms - t0) // FIVE_MIN)))
+                return max(0, min(len(cs) - 1, int((ms - t0) // self.tf_ms)))
 
             trade = pos if pos and pos["market"] == focus else (closed if closed and closed["market"] == focus else None)
             if trade:

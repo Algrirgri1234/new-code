@@ -1,0 +1,136 @@
+"""Replays the strategy on real recent candles and prints what it would have done.
+
+    ./venv/bin/python backtest.py            # last 24 hours, current speed (fast by default)
+    ./venv/bin/python backtest.py 48         # last 48 hours
+
+Same rules as the live bot: one position at a time across the 11 markets, the video's
+leverage, a stop and a target on every trade, the max-hold limit, fees and slippage.
+Funding and open-interest history aren't available for the past, so they count as neutral.
+"""
+import sys
+import time
+
+import strategy
+from config import Config
+from venues import INTERVAL_MS, BinanceData, HyperliquidData, match_markets
+
+
+def fetch(data, markets, tf, bars, end_ms):
+    step = INTERVAL_MS[tf]
+    out = {}
+    for k, m in markets.items():
+        try:
+            cs = data.candles(m, tf, bars, end_ms)
+        except Exception as e:
+            print(f"  {k}: no data ({type(e).__name__})")
+            continue
+        cs = [c for c in cs if c.t + step <= end_ms]
+        if len(cs) > 100:
+            out[k] = cs
+    return out
+
+
+def could_sweep(cs, p):
+    """Cheap pre-check: a sweep needs the last candles to break the recent low or high."""
+    k, age = p["sweep_lookback"], p["min_level_age"]
+    if len(cs) < k + age + 5:
+        return False
+    win, prev = cs[-k:], cs[-k - age:-k]
+    return min(c.l for c in win) < min(c.l for c in prev) or max(c.h for c in win) > max(c.h for c in prev)
+
+
+def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False):
+    cfg = cfg or Config()
+    data = data or (BinanceData() if cfg.DATA_SOURCE == "binance" else HyperliquidData())
+    p = dict(strategy.DEFAULTS, **cfg.STRATEGY)
+    tf, step = cfg.TIMEFRAME, INTERVAL_MS[cfg.TIMEFRAME]
+    end_ms = end_ms or int(time.time() * 1000) // step * step
+    markets = match_markets(data.universe(), cfg)
+    warm = cfg.CANDLES
+    span = int(hours * 3_600_000 // step)
+    if not quiet:
+        print(f"backtest · {hours}h · {tf} candles · {len(markets)} markets · min score {cfg.MIN_SCORE} · "
+              f"max hold {cfg.MAX_HOLD_MINUTES} min · fees {cfg.FEE_RATE_PCT}%/side")
+    series = fetch(data, markets, tf, warm + span + 5, end_ms)
+    index = {k: {c.t: i for i, c in enumerate(cs)} for k, cs in series.items()}
+    start_ms = end_ms - span * step
+
+    bank = cfg.START_BALANCE
+    fee, slip = cfg.FEE_RATE_PCT / 100, cfg.SLIPPAGE_PCT / 100
+    pos, trades, fees_total = None, [], 0.0
+    peak, max_dd = bank, 0.0
+    for t in range(start_ms, end_ms, step):
+        # 1) manage the open position on the candle that opens at t
+        if pos:
+            i = index[pos["k"]].get(t)
+            if i is not None:
+                c = series[pos["k"]][i]
+                long = pos["side"] == "long"
+                exit_px = reason = None
+                if pos["held"] == 0:                 # entry candle: fill at its open
+                    pos["entry"] = c.o * (1 + slip if long else 1 - slip)
+                    pos["sl"] = pos["entry"] * (1 - pos["sl_pct"] if long else 1 + pos["sl_pct"])
+                    pos["tp"] = pos["entry"] * (1 + pos["tp_pct"] if long else 1 - pos["tp_pct"])
+                    pos["qty"] = pos["notional"] / pos["entry"]
+                if (long and c.l <= pos["sl"]) or (not long and c.h >= pos["sl"]):
+                    exit_px, reason = pos["sl"], "stop"
+                elif (long and c.h >= pos["tp"]) or (not long and c.l <= pos["tp"]):
+                    exit_px, reason = pos["tp"], "target"
+                elif (pos["held"] + 1) * step >= cfg.MAX_HOLD_MINUTES * 60_000:
+                    exit_px, reason = c.c, "time"
+                pos["held"] += 1
+                if exit_px is not None:
+                    exit_px *= (1 - slip if long else 1 + slip)
+                    gross = (exit_px - pos["entry"]) * pos["qty"] * (1 if long else -1)
+                    f = pos["notional"] * fee + exit_px * pos["qty"] * fee
+                    pnl = max(gross - f, -pos["notional"] / pos["lev"])
+                    bank += pnl
+                    fees_total += f
+                    trades.append(dict(k=pos["k"], side=pos["side"], lev=pos["lev"], pnl=pnl, fee=f,
+                                       reason=reason, minutes=pos["held"], t=pos["t"]))
+                    peak = max(peak, bank)
+                    max_dd = max(max_dd, (peak - bank) / peak * 100 if peak else 0)
+                    pos = None
+            if pos or bank <= cfg.START_BALANCE * cfg.HALT_AT_PCT / 100:
+                continue
+        # 2) look for a setup on the candles closed before t
+        best = None
+        for k, cs in series.items():
+            i = index[k].get(t)
+            if i is None or i < warm:
+                continue
+            window = cs[i - warm:i]
+            if not could_sweep(window, p):
+                continue
+            sig = strategy.analyze(markets[k], window, None, None, cfg.STRATEGY)
+            if sig.side and sig.score >= cfg.MIN_SCORE and (best is None or sig.score > best.score):
+                best = sig
+        if best:
+            lev = best.leverage
+            if cfg.RISK_MODE == "safe":
+                lev = max(1, min(lev, cfg.SAFE_MAX_LEVERAGE))
+                notional = min(bank * cfg.RISK_PER_TRADE_PCT / 100 / (abs(best.price - best.sl) / best.price), bank * lev)
+            else:
+                notional = bank * cfg.MARGIN_FRACTION * lev
+            pos = dict(k=best.market, side=best.side, lev=lev, notional=notional, held=0, t=t,
+                       sl_pct=abs(best.price - best.sl) / best.price, tp_pct=abs(best.tp - best.price) / best.price)
+
+    n = len(trades)
+    wins = sum(1 for x in trades if x["pnl"] > 0)
+    res = dict(trades=n, per_hour=n / hours if hours else 0, wins=wins, losses=n - wins, bank=bank,
+               fees=fees_total, max_dd=max_dd,
+               avg_minutes=sum(x["minutes"] for x in trades) / n if n else 0,
+               by_reason={r: sum(1 for x in trades if x["reason"] == r) for r in ("target", "stop", "time")},
+               by_market={k: sum(1 for x in trades if x["k"] == k) for k in series})
+    if not quiet:
+        print(f"\ntrades {n} ({res['per_hour']:.1f} per hour) · {wins}W {n - wins}L"
+              f" · win rate {100 * wins / n if n else 0:.0f}% · avg hold {res['avg_minutes']:.0f} min")
+        print(f"exits: target {res['by_reason']['target']} · stop {res['by_reason']['stop']} · time {res['by_reason']['time']}")
+        print(f"$ {cfg.START_BALANCE:.0f} -> ${bank:.2f} · fees paid ${fees_total:.2f} · worst drop {max_dd:.0f}%")
+        print("per market: " + " · ".join(f"{k} {v}" for k, v in res["by_market"].items() if v))
+        print("(past prices only; funding and OI counted as neutral; real fills can be worse)")
+    return res
+
+
+if __name__ == "__main__":
+    run(float(sys.argv[1]) if len(sys.argv) > 1 else 24)
