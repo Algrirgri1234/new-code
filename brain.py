@@ -41,6 +41,7 @@ class Brain:
                 "oi_change_15m_pct": s.details.get("oi_change_pct"),
                 "sweep_volume_vs_avg": s.details.get("volume_x"),
                 "reward_to_risk": s.details.get("rr"),
+                "trend_rating": s.details.get("trend"),
                 "last_24_closes_5m": closes,
             })
         payload = {"local_time": local_time, "account": account, "setups": setups}

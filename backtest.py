@@ -7,9 +7,11 @@ Same rules as the live bot: one position at a time across the 11 markets, the vi
 leverage, a stop and a target on every trade, the max-hold limit, fees and slippage.
 Funding and open-interest history aren't available for the past, so they count as neutral.
 """
+import bisect
 import sys
 import time
 
+import ratings
 import strategy
 from config import Config
 from venues import INTERVAL_MS, BinanceData, HyperliquidData, match_markets
@@ -39,20 +41,26 @@ def could_sweep(cs, p):
     return min(c.l for c in win) < min(c.l for c in prev) or max(c.h for c in win) > max(c.h for c in prev)
 
 
-def load(hours, cfg, data=None, end_ms=None):
+def load(hours, cfg, data=None, end_ms=None, with_trend=True):
     data = data or (BinanceData() if cfg.DATA_SOURCE == "binance" else HyperliquidData())
     step = INTERVAL_MS[cfg.TIMEFRAME]
     end_ms = end_ms or int(time.time() * 1000) // step * step
     markets = match_markets(data.universe(), cfg)
     span = int(hours * 3_600_000 // step)
-    return markets, fetch(data, markets, cfg.TIMEFRAME, cfg.CANDLES + span + 5, end_ms), end_ms
+    series = fetch(data, markets, cfg.TIMEFRAME, cfg.CANDLES + span + 5, end_ms)
+    htf = {}
+    if with_trend:
+        for tf in cfg.TREND_TFS:
+            htf[tf] = fetch(data, markets, tf, int(hours * 3_600_000 // INTERVAL_MS[tf]) + 305, end_ms)
+    return markets, series, end_ms, htf
 
 
 def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
     cfg = cfg or Config()
     p = dict(strategy.DEFAULTS, **cfg.STRATEGY)
     tf, step = cfg.TIMEFRAME, INTERVAL_MS[cfg.TIMEFRAME]
-    markets, series, end_ms = loaded or load(hours, cfg, data, end_ms)
+    markets, series, end_ms, htf = loaded or load(hours, cfg, data, end_ms, cfg.TREND_RATING != "off")
+    htimes = {tf: {k: [c.t for c in cs] for k, cs in ser.items()} for tf, ser in htf.items()}
     warm = cfg.CANDLES
     span = int(hours * 3_600_000 // step)
     if not quiet:
@@ -110,6 +118,14 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                 continue
             sig = strategy.analyze(markets[k], window, None, None, cfg.STRATEGY)
             if sig.side and sig.score >= cfg.MIN_SCORE and (best is None or sig.score > best.score):
+                if cfg.TREND_RATING != "off":
+                    rs = {}
+                    for tf, ser in htf.items():
+                        if k in ser:
+                            j = bisect.bisect_right(htimes[tf][k], t - INTERVAL_MS[tf])  # closed by t
+                            rs[tf] = ratings.rating(ser[k][max(0, j - 300):j])
+                    if not ratings.trend_ok(sig.side, rs, cfg.TREND_RATING):
+                        continue
                 best = sig
         if best:
             lev = best.leverage
@@ -145,13 +161,12 @@ def compare(hours=24, data=None, end_ms=None):
     loaded = load(hours, base, data, end_ms)
     big = dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0)
     variants = [
-        ("A best so far: 80 + far targets + safe", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big))),
-        ("B = A + trend filter", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big, trend_len=120))),
-        ("C = 75 + far targets + safe + trend", dict(MIN_SCORE=75, RISK_MODE="safe", S=dict(big, trend_len=120))),
-        ("D = 70 + far targets + safe + trend", dict(MIN_SCORE=70, RISK_MODE="safe", S=dict(big, trend_len=120))),
-        ("E = B on BTC/ETH/SOL only", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big, trend_len=120),
-                                           ONLY=["BTC", "ETH", "SOL"])),
-        ("F = B with video leverage", dict(MIN_SCORE=80, S=dict(big, trend_len=120))),
+        ("A 80 + far targets + safe", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big))),
+        ("G = A + trend rating BUY 15m+1h", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big), TREND_RATING="buy")),
+        ("H = A + trend rating STRONG", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big), TREND_RATING="strong")),
+        ("I = 75 + far + safe + rating BUY", dict(MIN_SCORE=75, RISK_MODE="safe", S=dict(big), TREND_RATING="buy")),
+        ("J = 70 + far + safe + rating BUY", dict(MIN_SCORE=70, RISK_MODE="safe", S=dict(big), TREND_RATING="buy")),
+        ("K = G with video leverage", dict(MIN_SCORE=80, S=dict(big), TREND_RATING="buy")),
     ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
     print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
@@ -162,8 +177,9 @@ def compare(hours=24, data=None, end_ms=None):
             if key == "S":
                 cfg.STRATEGY.update(val)
             elif key == "ONLY":
-                mk, se, e = loaded
-                use = ({k: m for k, m in mk.items() if k in val}, {k: c for k, c in se.items() if k in val}, e)
+                mk, se, e, hf = loaded
+                use = ({k: m for k, m in mk.items() if k in val}, {k: c for k, c in se.items() if k in val}, e,
+                       {tf: {k: c for k, c in ser.items() if k in val} for tf, ser in hf.items()})
             else:
                 setattr(cfg, key, val)
         r = run(hours, cfg, quiet=True, loaded=use)

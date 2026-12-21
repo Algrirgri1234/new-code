@@ -90,7 +90,7 @@ class SyntheticData:
 
     def candles(self, m, interval, n, now_ms):
         bars, _, _ = self.series[m.symbol]
-        step = {"1m": 1, "5m": 5}[interval]
+        step = {"1m": 1, "5m": 5, "15m": 15, "1h": 60}[interval]
         i_now = self._idx(now_ms)
         first = max(0, i_now - n * step + 1)
         out, cur = [], None

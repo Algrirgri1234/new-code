@@ -23,6 +23,7 @@ def get_tz(name):
         return timezone(timedelta(hours=3))  # Riyadh has no daylight saving
 
 import card
+import ratings
 import strategy
 from card import fmt_pnl, fmt_px
 from config import Config
@@ -66,6 +67,8 @@ class Bot:
         self.brain_failed_alerted = False
         self.who = "Claude" if brain else "Bot"
         self.tf_ms = INTERVAL_MS[cfg.TIMEFRAME]
+        self.ratings = {}          # market -> {timeframe: rating}
+        self.last_ratings = 0.0
 
     # ------------------------------------------------------------ time
     def local(self, ts=None):
@@ -105,6 +108,7 @@ class Bot:
             f"› read  funding · OI · entry & stop clusters ✓\n"
             f"› risk  max {max_lev}× · stop on every trade · mode {self.cfg.RISK_MODE} ✓\n"
             f"› speed  {self.cfg.SPEED} · {self.cfg.TIMEFRAME} candles · max hold {self.cfg.MAX_HOLD_MINUTES} min ✓\n"
+            f"› trend  {('rating ' + self.cfg.TREND_RATING + ' on ' + '/'.join(self.cfg.TREND_TFS)) if self.cfg.TREND_RATING != 'off' else 'off'} ✓\n"
             f"session {sess} · bankroll ${self.state.s['bankroll']:,.2f}"
         )
         steps = 0
@@ -159,8 +163,31 @@ class Bot:
             return None
         return (h[-1][1] - old[-1][1]) / old[-1][1] * 100
 
+    def refresh_ratings(self, now):
+        """TradingView-style trend ratings on the higher timeframes, every 5 minutes."""
+        if self.ratings and now - self.last_ratings < 300:
+            return
+        self.last_ratings = now
+        now_ms = int(now * 1000)
+        for k, m in self.markets.items():
+            got = {}
+            for tf in self.cfg.TREND_TFS:
+                try:
+                    step = INTERVAL_MS[tf]
+                    cs = [c for c in self.venue.candles(m, tf, 300) if c.t + step <= now_ms]
+                    got[tf] = ratings.rating(cs)
+                except Exception as e:
+                    log.warning("trend rating %s %s failed: %s", k, tf, e)
+            if got:
+                self.ratings[k] = got
+
+    def trend_text(self, key):
+        r = self.ratings.get(key) or {}
+        return " · ".join(f"{tf} {x['label']}" for tf, x in r.items())
+
     def scan(self, now):
         now_ms = int(now * 1000)
+        self.refresh_ratings(now)
         try:
             self.ctxs = self.venue.contexts(self.markets)
         except Exception as e:
@@ -190,8 +217,11 @@ class Bot:
         s = self.state.s
         if s["position"] or s["halted"] or not self.in_session(now):
             return
-        cands = sorted([x for x in sigs if x.side and x.score >= self.cfg.MIN_SCORE],
+        cands = sorted([x for x in sigs if x.side and x.score >= self.cfg.MIN_SCORE
+                        and ratings.trend_ok(x.side, self.ratings.get(x.market), self.cfg.TREND_RATING)],
                        key=lambda x: x.score, reverse=True)
+        for x in cands:
+            x.details["trend"] = self.trend_text(x.market)
         if not cands:
             return
         pick = self.ask_brain(cands[:3], now) if self.brain else cands[0]
@@ -263,7 +293,8 @@ class Bot:
         caption = (f"OPEN {m.name} {sig.side.upper()} {pos['lev']}× · stop set\n"
                    f"entry {fmt_px(pos['entry'])} · SL {fmt_px(pos['sl'])} · TP {fmt_px(pos['tp'])}\n"
                    f"size {fmt_px(pos['notional'])} · margin {fmt_px(pos['margin'])}\n"
-                   f"score {sig.score}% · {sig.reason}")
+                   f"score {sig.score}% · {sig.reason}"
+                   + (f"\ntrend {self.trend_text(m.name)}" if self.ratings.get(m.name) else ""))
         self.send_card(now, caption, focus=m.name)
 
     def manage(self, now, insess):
@@ -406,7 +437,7 @@ class Bot:
                       change_pct=c.change_24h_pct if c else 0.0, funding_raw_pct=c.funding_raw_pct if c else 0.0,
                       oi_usd=c.oi_usd if c else 0.0, mark=c.mark if c else price, candles=cs,
                       entry_clusters=sig.entry_clusters if sig else [], stop_clusters=sig.stop_clusters if sig else [],
-                      pivots=sig.pivots if sig else [], side=None, pnl=None)
+                      pivots=sig.pivots if sig else [], side=None, pnl=None, trend=self.trend_text(focus))
             t0 = cs[0].t
 
             def idx(ms):

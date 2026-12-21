@@ -104,6 +104,9 @@ class Config:
             self.CANDLES = 300
             self.OI_WINDOW_MIN = 15
             self.STRATEGY = {}
+        # TradingView-style trend rating on higher timeframes: off | buy | strong
+        self.TREND_RATING = _env("TREND_RATING", "off").lower()
+        self.TREND_TFS = [x.strip() for x in _env("TREND_TFS", "15m,1h").split(",") if x.strip()]
         trend = _env("TREND_FILTER_BARS", 0, int)   # 0 = off; e.g. 120 on 1-minute candles = 2 hours
         if trend:
             self.STRATEGY["trend_len"] = trend

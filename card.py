@@ -172,7 +172,13 @@ def render(path, v):
                                 (f"{side} {mk['lev']}×", GREEN if side == "long" else RED, 0)], 26)
         else:
             _seq(ax, 118, 828, [(mk.get("status", f"{who} is watching"), MUTED, 0)], 26)
-        ax.text(1010, 828, "scanning", color=CORAL, fontsize=P(21), family=MONO, ha="right", va="center")
+        trend = mk.get("trend") or ""
+        if trend:
+            buy, sell = trend.count("BUY"), trend.count("SELL")
+            col = GREEN if buy > sell else RED if sell > buy else MUTED
+            ax.text(1010, 828, trend, color=col, fontsize=P(19), family=MONO, ha="right", va="center")
+        else:
+            ax.text(1010, 828, "scanning", color=CORAL, fontsize=P(21), family=MONO, ha="right", va="center")
         if mk.get("pnl") is not None:
             pnl = mk["pnl"]
             ax.text(270, 893, fmt_pnl(pnl), color=GREEN if pnl >= 0 else RED, fontsize=P(74),
