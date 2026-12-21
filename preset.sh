@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Apply a ready-made setting and restart the bot:
-#   bash preset.sh safest | careful | balanced | video [fresh] [KEY=VALUE ...]
+#   bash preset.sh slow | safest | careful | balanced | video [fresh] [KEY=VALUE ...]
 #   "fresh" restarts the paper account at $100; KEY=VALUE pairs are applied on top of the preset
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 NAME="$1"; shift
@@ -8,14 +8,16 @@ FRESH=""; EXTRA=()
 for a in "$@"; do if [ "$a" = fresh ]; then FRESH=fresh; else EXTRA+=("$a"); fi; done
 case "$NAME" in
   careful)   # fewest losses in the 3-day real-price test: score 80, far targets, 1% risk, trend rating BUY on 15m+1h
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ORDER_TYPE=market ALWAYS_ON=false ;;
+  slow)      # only setting with a profit in the 14-day test: 5-minute candles, score 80, trend rating BUY, limit orders, all day
+    bash "$DIR/set.sh" SPEED=normal MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ORDER_TYPE=limit LIMIT_WAIT_MIN=5 ALWAYS_ON=true ;;
   safest)    # smallest losses in the 3-night test: careful + skip fee-heavy trades + stop the night after -2% + 0.5% risk
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0.6 SESSION_STOP_PCT=2 RISK_PER_TRADE_PCT=0.5 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0.6 SESSION_STOP_PCT=2 RISK_PER_TRADE_PCT=0.5 ORDER_TYPE=market ALWAYS_ON=false ;;
   balanced)  # more trades, more losses in the test
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=75 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=75 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ORDER_TYPE=market ALWAYS_ON=false ;;
   video)     # like the video: many fast trades, the video's leverage, no trend filter
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=65 RISK_MODE=video TP_MIN_R=1.0 TP_DEFAULT_R=1.5 TP_MAX_R=2.5 TREND_RATING=off MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ;;
-  *) echo "use: bash preset.sh safest | careful | balanced | video [fresh] [KEY=VALUE ...]"; exit 1 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=65 RISK_MODE=video TP_MIN_R=1.0 TP_DEFAULT_R=1.5 TP_MAX_R=2.5 TREND_RATING=off MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ORDER_TYPE=market ALWAYS_ON=false ;;
+  *) echo "use: bash preset.sh slow | safest | careful | balanced | video [fresh] [KEY=VALUE ...]"; exit 1 ;;
 esac
 [ ${#EXTRA[@]} -gt 0 ] && bash "$DIR/set.sh" "${EXTRA[@]}"
 

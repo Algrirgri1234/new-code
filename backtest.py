@@ -230,6 +230,15 @@ def compare(hours=24, data=None, end_ms=None, which=1):
         ("G5 = G2 + entries 22:00-08:00 only", dict(G, S=dict(big, max_cost_r=0.25), BT_SESSION=True)),
         ("G6 = G at limit-order fees (best case)", dict(G, S=dict(big), FEE_RATE_PCT=0.02, SLIPPAGE_PCT=0.0)),
     ]
+    if which == 5:   # around the best 5-minute setting (run with "normal")
+        P = dict(RISK_MODE="safe", MIN_SCORE=80, TREND_RATING="buy", ORDER_TYPE="limit", LIMIT_WAIT_MIN=5)
+        variants = [
+            ("P4 = 5m, 80, rating BUY, limit, all day", dict(P, S=dict(big))),
+            ("P4 at night only (22:00-08:00)", dict(P, S=dict(big), BT_SESSION=True)),
+            ("P4 + skip if costs > 60% of risk", dict(P, S=dict(big, max_cost_r=0.60))),
+            ("P4 + stop the day after -2%", dict(P, S=dict(big), SESSION_STOP_PCT=2.0)),
+            ("P4 with market orders", dict(P, S=dict(big), ORDER_TYPE="market")),
+        ]
     if which == 4:   # for the slower 5-minute mode (run with "normal"): bigger moves, so fees weigh less
         B = dict(RISK_MODE="safe", S=dict(big))
         variants = [
@@ -265,7 +274,7 @@ def compare(hours=24, data=None, end_ms=None, which=1):
             ("N5 = N2 + N4 + risk 0.5%", dict(N, S=dict(big, max_cost_r=0.60), SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)),
         ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
-    print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6} {'missed':>6}")
+    print(f"{'setting':40} {'trades':>6} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6} {'missed':>6}")
     for name, v in variants:
         cfg = copy.deepcopy(base)
         use = loaded
@@ -281,7 +290,7 @@ def compare(hours=24, data=None, end_ms=None, which=1):
         cfg.STRATEGY["cost_pct"] = cfg.cost_pct()     # order type may have changed
         r = run(hours, cfg, quiet=True, loaded=use)
         win = 100 * r["wins"] / r["trades"] if r["trades"] else 0
-        print(f"{name:40} {r['per_hour']:8.1f} {win:5.0f} {r['avg_minutes']:4.0f}m {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}% {r['missed']:6d}")
+        print(f"{name:40} {r['trades']:6d} {win:5.0f} {r['avg_minutes']:4.0f}m {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}% {r['missed']:6d}")
     print("\n(past prices only; funding and OI counted as neutral; a few days is still a small sample)")
 
 
@@ -290,7 +299,9 @@ if __name__ == "__main__":
         os.environ["SPEED"] = "normal"
     args = [a for a in sys.argv[1:] if not a.startswith("compare") and a != "normal"]
     hours = float(args[0]) if args else 24
-    if "compare4" in sys.argv:
+    if "compare5" in sys.argv:
+        compare(hours, which=5)
+    elif "compare4" in sys.argv:
         compare(hours, which=4)
     elif "compare3" in sys.argv:
         compare(hours, which=3)

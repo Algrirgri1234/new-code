@@ -109,9 +109,10 @@ CLAUDE_MODEL=claude-fable-5-2
 ## تغيير إعداد البوت (من Cloud Shell)
 
 ```
-cd ~/new-code && git pull -q && bash deploy.sh safest
+cd ~/new-code && git pull -q && bash deploy.sh slow
 ```
 
+- `slow`: شموع 5 دقايق + أوامر limit طول اليوم (الوحيد اللي طلع رابح في اختبار 14 يوم، والربح صغير)
 - `safest`: أقل خسارة في الاختبار (صفقات قليلة، مخاطرة 0.5%، يوقف الليلة إذا خسر 2%)
 - `careful`: فلتر الاتجاه + سكور 80 + مخاطرة 1%
 - `video`: نفس المقطع (صفقات كثيرة ورافعة عالية، خسر كثير في الاختبار)
