@@ -88,6 +88,9 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
 
     sess = getattr(cfg, "BT_SESSION", False) and not cfg.ALWAYS_ON   # entries only inside the session
     tz = _tz(cfg.TIMEZONE)
+    stop_pct = getattr(cfg, "SESSION_STOP_PCT", 0.0)
+    sh, sm = map(int, cfg.SESSION_START.split(":"))
+    day_start, day_bank = None, None
     bank = cfg.START_BALANCE
     fee, slip = cfg.FEE_RATE_PCT / 100, cfg.SLIPPAGE_PCT / 100
     pos, trades, fees_total = None, [], 0.0
@@ -128,6 +131,14 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                 continue
         if sess and not _in_session(cfg, t, tz):
             continue
+        if stop_pct:
+            from datetime import datetime, timedelta
+            lt = datetime.fromtimestamp(t / 1000, tz)
+            day = (lt - timedelta(hours=sh, minutes=sm)).date()      # windows start at SESSION_START
+            if day != day_start:
+                day_start, day_bank = day, bank
+            if bank <= day_bank * (1 - stop_pct / 100):
+                continue
         # 2) look for a setup on the candles closed before t
         best = None
         for k, cs in series.items():
@@ -175,7 +186,7 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
     return res
 
 
-def compare(hours=24, data=None, end_ms=None):
+def compare(hours=24, data=None, end_ms=None, which=1):
     """Same prices, several settings side by side."""
     import copy
     base = Config()
@@ -191,6 +202,15 @@ def compare(hours=24, data=None, end_ms=None):
         ("G5 = G2 + entries 22:00-08:00 only", dict(G, S=dict(big, max_cost_r=0.25), BT_SESSION=True)),
         ("G6 = G at limit-order fees (best case)", dict(G, S=dict(big), FEE_RATE_PCT=0.02, SLIPPAGE_PCT=0.0)),
     ]
+    if which == 2:   # built on what the server runs: entries 22:00-08:00 only
+        N = dict(G, BT_SESSION=True)
+        variants = [
+            ("N = G, entries 22:00-08:00 (server now)", dict(N, S=dict(big))),
+            ("N1 = N + skip if costs > 25% of risk", dict(N, S=dict(big, max_cost_r=0.25))),
+            ("N2 = N + stop the night after -2%", dict(N, S=dict(big), SESSION_STOP_PCT=2.0)),
+            ("N3 = N + risk 0.5% per trade", dict(N, S=dict(big), RISK_PER_TRADE_PCT=0.5)),
+            ("N4 = N1 + N2 + N3", dict(N, S=dict(big, max_cost_r=0.25), SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)),
+        ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
     print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
     for name, v in variants:
@@ -212,6 +232,11 @@ def compare(hours=24, data=None, end_ms=None):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if a != "compare"]
+    args = [a for a in sys.argv[1:] if not a.startswith("compare")]
     hours = float(args[0]) if args else 24
-    compare(hours) if "compare" in sys.argv else run(hours)
+    if "compare2" in sys.argv:
+        compare(hours, which=2)
+    elif "compare" in sys.argv:
+        compare(hours)
+    else:
+        run(hours)

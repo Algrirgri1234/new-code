@@ -8,11 +8,11 @@ FRESH=""; EXTRA=()
 for a in "$@"; do if [ "$a" = fresh ]; then FRESH=fresh; else EXTRA+=("$a"); fi; done
 case "$NAME" in
   careful)   # fewest losses in the 3-day real-price test: score 80, far targets, 1% risk, trend rating BUY on 15m+1h
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=80 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ;;
   balanced)  # more trades, more losses in the test
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=75 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=75 RISK_MODE=safe TP_MIN_R=1.5 TP_DEFAULT_R=2 TP_MAX_R=3 TREND_RATING=buy TREND_TFS=15m,1h MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ;;
   video)     # like the video: many fast trades, the video's leverage, no trend filter
-    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=65 RISK_MODE=video TP_MIN_R=1.0 TP_DEFAULT_R=1.5 TP_MAX_R=2.5 TREND_RATING=off MAX_COST_R=0 ;;
+    bash "$DIR/set.sh" SPEED=fast FAST_MIN_SCORE=65 RISK_MODE=video TP_MIN_R=1.0 TP_DEFAULT_R=1.5 TP_MAX_R=2.5 TREND_RATING=off MAX_COST_R=0 SESSION_STOP_PCT=0 RISK_PER_TRADE_PCT=1 ;;
   *) echo "use: bash preset.sh careful | balanced | video [fresh] [KEY=VALUE ...]"; exit 1 ;;
 esac
 [ ${#EXTRA[@]} -gt 0 ] && bash "$DIR/set.sh" "${EXTRA[@]}"

@@ -215,7 +215,7 @@ class Bot:
         self.state.save()
 
         s = self.state.s
-        if s["position"] or s["halted"] or not self.in_session(now):
+        if s["position"] or s["halted"] or not self.in_session(now) or self.session_stopped(now):
             return
         cands = sorted([x for x in sigs if x.side and x.score >= self.cfg.MIN_SCORE
                         and ratings.trend_ok(x.side, self.ratings.get(x.market), self.cfg.TREND_RATING)],
@@ -358,6 +358,25 @@ class Bot:
         self.state.s["events"] = ([ev] + self.state.s["events"])[:50]
 
     # ------------------------------------------------------------ sessions
+    def session_stopped(self, now):
+        """True once this session has lost SESSION_STOP_PCT: no new trades until the next session."""
+        pct = self.cfg.SESSION_STOP_PCT
+        ss = self.state.s.get("session")
+        if not pct or not ss:
+            return False
+        if self.cfg.ALWAYS_ON and now - ss.get("start_ts", now) >= 86400:
+            self.on_session_start(now)            # always-on: a fresh 24 h window
+            return False
+        if self.state.s["bankroll"] > ss["start_bankroll"] * (1 - pct / 100):
+            return False
+        if not ss.get("stopped"):
+            ss["stopped"] = True
+            self.state.save()
+            self.notifier.text(f"🛑 session loss limit: down {pct:g}% since {self.hhmm(ss['start_ts'])} "
+                               f"(${ss['start_bankroll']:,.2f} → ${self.state.s['bankroll']:,.2f}). "
+                               f"No new trades until the next session.")
+        return True
+
     def on_session_start(self, now):
         s = self.state.s
         s["session"] = {"start_ts": now, "start_bankroll": s["bankroll"], "trades": 0, "wins": 0, "losses": 0}

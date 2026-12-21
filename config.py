@@ -56,6 +56,8 @@ class Config:
         self.SAFE_MAX_LEVERAGE = _env("SAFE_MAX_LEVERAGE", 5, int)        # safe mode
         self.MIN_SCORE = _env("MIN_SCORE", 70, int)
         self.HALT_AT_PCT = _env("HALT_AT_PCT", 50.0, float)    # stop opening trades below this % of the start
+        # stop opening trades for the rest of the session once it is down this % (0 = off)
+        self.SESSION_STOP_PCT = _env("SESSION_STOP_PCT", 0.0, float)
         self.MAX_HOLD_MINUTES = _env("MAX_HOLD_MINUTES", 90, int)
 
         # session (the video ran 22:00 -> 08:00)
