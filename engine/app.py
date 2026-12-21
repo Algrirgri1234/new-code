@@ -1,0 +1,252 @@
+"""Live paper trading (dry-run): real Hyperliquid prices, simulated fills, every decision recorded.
+
+    python -m engine.app            run
+    python -m engine.app status     print positions, equity, kill switch, last decisions
+    python -m engine.app reset-kill clear a kill switch that needs a manual reset
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import queue
+import sys
+import time
+from logging.handlers import RotatingFileHandler
+
+from . import config as config_mod
+from .config import MARKETS, EngineCfg
+from .core.clock import LiveClock
+from .core.events import TF_MS, Alert, Bar, DataGap, Timer
+from .core.portfolio import Portfolio
+from .core.store import StateStore
+from .data.feed import BarAssembler
+from .data.hyperliquid import HyperliquidREST, HyperliquidWS
+from .data.recorder import TickRecorder
+from .recovery import apply_record, empty_state, trim
+from .system import System
+
+log = logging.getLogger("engine.app")
+
+
+def setup_logging(d: str) -> None:
+    os.makedirs(d, exist_ok=True)
+    fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s | %(message)s")
+    root = logging.getLogger()
+    root.setLevel(logging.INFO)
+    fh = RotatingFileHandler(os.path.join(d, "engine.log"), maxBytes=5_000_000, backupCount=3)
+    fh.setFormatter(fmt)
+    sh = logging.StreamHandler(sys.stdout)
+    sh.setFormatter(fmt)
+    root.handlers = [fh, sh]
+    for noisy in ("urllib3", "websocket"):
+        logging.getLogger(noisy).setLevel(logging.WARNING)
+
+
+class PaperEngine:
+    def __init__(self, cfg: EngineCfg):
+        if cfg.mode != "paper":
+            raise SystemExit("Only paper mode exists. A live exchange adapter must be written and tested first.")
+        self.cfg = cfg
+        self.clock = LiveClock()
+        d = cfg.data_dir
+        self.store = StateStore(os.path.join(d, "state"))
+        self.recorder = TickRecorder(os.path.join(d, "ticks"), cfg.tick_retention_days) if cfg.record_ticks else None
+        names = [m for m in cfg.markets if m in MARKETS]
+        self.rest = HyperliquidREST({m: MARKETS[m][0] for m in names})
+        self.instruments = self.rest.instruments({m: MARKETS[m][2] for m in names})
+        self.sys = System(cfg, self.clock.now, self.instruments, list(self.instruments),
+                          record=self._record, audit_dir=os.path.join(d, "audit"),
+                          venue_state=os.path.join(d, "venue_paper.json"))
+        self.q: "queue.Queue" = queue.Queue()
+        tf = cfg.strategy.tf
+        self.ws = HyperliquidWS({m: MARKETS[m][0] for m in self.instruments}, tf, self.q)
+        self.assembler = BarAssembler(tf, self._backfill, self._on_closed_bar, self._on_gap)
+        self.connected = False
+        self.last_reconcile = self.last_snapshot = self.last_equity = self.last_funding_hour = 0
+        self.started = self.clock.now()
+
+    # ------------------------------------------------------------ journal / recovery
+    def _record(self, kind: str, data: dict) -> None:
+        self.store.record(kind, data, self.clock.now())
+
+    def recover(self) -> None:
+        state = self.store.load(apply_record, initial=empty_state(self.cfg.equity))
+        pf = Portfolio.from_dict(state["portfolio"])
+        self.sys.pf.__dict__.update(pf.__dict__)
+        self.sys.oms.load(state["orders"], state["algos"], set(state["fills"]))
+        self.sys.risk.state.update(state["risk"])
+        n_open = sum(1 for o in state["orders"].values() if o.get("status") in ("NEW", "PARTIAL"))
+        log.info("recovered: equity %.2f, %d positions, %d open orders", self.sys.pf.equity(),
+                 sum(1 for p in pf.positions.values() if p.qty), n_open)
+
+    def snapshot(self) -> None:
+        pf = self.sys.pf
+        state = {"portfolio": pf.to_dict(), "orders": {c: o.to_dict() for c, o in self.sys.oms.orders.items()},
+                 "algos": self.sys.oms.algos, "fills": list(self.sys.oms.seen_fills),
+                 "risk": dict(self.sys.risk.state), "last_bar_t": self.sys.portfolio.last_t}
+        self.store.snapshot(trim(json.loads(json.dumps(state))), self.clock.now())
+
+    # ------------------------------------------------------------ data
+    def _backfill(self, sym: str, tf: str, start: int, end: int):
+        return self.rest.candles(sym, tf, start, end)
+
+    def _on_closed_bar(self, b: Bar) -> None:
+        if self.recorder:
+            self.recorder.record("bar", b, self.clock.now())
+        self.sys.bus.publish(b)
+
+    def _on_gap(self, g: DataGap) -> None:
+        self.sys.bus.publish(g)
+        level = "info" if g.filled else "error"
+        self.sys.bus.publish(Alert(level, f"data gap {g.symbol} {g.tf}: "
+                                          f"{'filled from REST' if g.filled else 'NOT filled'}", g.t, f"gap-{g.symbol}"))
+
+    def warm_up(self) -> None:
+        tf, step = self.cfg.strategy.tf, TF_MS[self.cfg.strategy.tf]
+        now = self.clock.now()
+        open_now = now - now % step
+        n = self.cfg.strategy.warmup_bars + max(self.cfg.strategy.lookbacks) + 50
+        last = 0
+        for sym in list(self.instruments):
+            try:
+                bars = [b for b in self.rest.candles(sym, tf, open_now - n * step, open_now) if b.t + step <= now]
+            except Exception as e:
+                log.warning("history %s failed: %s", sym, e)
+                continue
+            for b in bars:
+                b.closed = True
+                self.sys.bus.publish(b)
+            self.assembler.seed(sym, bars)
+            if bars:
+                last = max(last, bars[-1].t + step)
+            try:
+                bk = self.rest.book(sym)
+                if bk:
+                    self.sys.bus.publish(bk)
+            except Exception as e:
+                log.warning("book %s failed: %s", sym, e)
+        self.sys.portfolio.last_t = max(self.sys.portfolio.last_t, last)   # never trade on history at start
+        log.info("warm-up done: %d markets, last close %s", len(self.instruments),
+                 time.strftime("%Y-%m-%d %H:%M", time.gmtime(last / 1000)))
+
+    def funding(self, now: int) -> None:
+        hour = now // 3_600_000
+        if hour == self.last_funding_hour:
+            return
+        first = self.last_funding_hour == 0
+        self.last_funding_hour = hour
+        if first:
+            return
+        try:
+            meta = self.rest.meta()
+        except Exception as e:
+            log.warning("funding fetch failed: %s", e)
+            return
+        for sym, p in self.sys.pf.positions.items():
+            m = meta.get(MARKETS[sym][0]) if sym in MARKETS else None
+            if p.qty and m:
+                mark = self.sys.pf.marks.get(sym, m["mark"])
+                self._record("funding", {"symbol": sym, "rate": m["funding"], "mark": mark})
+                self.sys.pf.apply_funding(sym, m["funding"], mark)
+                self.sys.venue.apply_funding(sym, m["funding"], mark)
+
+    # ------------------------------------------------------------ loop
+    def run(self) -> None:
+        self.recover()
+        self.warm_up()
+        self.sys.oms.reconcile()
+        self.ws.start()
+        eq = self.sys.pf.equity()
+        self.sys.bus.publish(Alert("info", f"paper engine started · {len(self.instruments)} markets · "
+                                           f"{self.cfg.strategy.tf} trend strategy · equity ${eq:,.2f} · "
+                                           f"daily loss limit {100 * self.cfg.risk.daily_dd_kill:.0f}%",
+                                   self.clock.now(), "start"))
+        try:
+            while True:
+                self.tick()
+                time.sleep(1.0)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            self.ws.stop()
+            self.snapshot()
+            if self.recorder:
+                self.recorder.close()
+
+    def tick(self) -> None:
+        now = self.clock.now()
+        while True:
+            try:
+                kind, item = self.q.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "status":
+                was = self.connected
+                self.connected = item == "connected"
+                if was and not self.connected:
+                    self.sys.bus.publish(Alert("warn", "market data stream disconnected - reconnecting", now, "ws"))
+            elif kind == "bar":
+                self.sys.risk.touch(item.symbol, now)
+                self.assembler.on_update(item, now)
+            elif kind == "book":
+                if self.recorder:
+                    self.recorder.record("book", item, now)
+                self.sys.bus.publish(item)
+        self.assembler.on_timer(now)
+        self.sys.bus.publish(Timer(now))
+        if self.ws.last_msg_ms and now - self.ws.last_msg_ms > 90_000:
+            self.sys.bus.publish(Alert("error", "no market data for 90s", now, "stale"))
+        self.funding(now)
+        if now - self.last_equity >= 60_000:
+            self.last_equity = now
+            self.sys.mark_equity(now)
+        self.sys.maybe_rebalance(now, wait_ms=60_000)
+        if now - self.last_reconcile >= self.cfg.reconcile_every_s * 1000:
+            self.last_reconcile = now
+            self.sys.oms.reconcile()
+        if now - self.last_snapshot >= self.cfg.snapshot_every_s * 1000:
+            self.last_snapshot = now
+            self.snapshot()
+            if self.recorder:
+                self.recorder.flush()
+
+
+def status(cfg: EngineCfg) -> None:
+    store = StateStore(os.path.join(cfg.data_dir, "state"), fsync=False)
+    st = store.load(apply_record, initial=empty_state(cfg.equity))
+    pf = Portfolio.from_dict(st["portfolio"])
+    print(f"equity ~${pf.equity():,.2f} (cash {pf.cash:,.2f}, fees {pf.fees_total:.2f}, funding {pf.funding_total:+.2f})")
+    for s, p in pf.positions.items():
+        if p.qty:
+            print(f"  {s:7} qty {p.qty:+.6g} avg {p.avg_px:.6g} mark {pf.marks.get(s, 0):.6g}")
+    print(f"kill switch: {st['risk'].get('kill') or 'off'}")
+    print(f"open orders: {sum(1 for o in st['orders'].values() if o.get('status') in ('NEW', 'PARTIAL'))}")
+
+
+def main() -> None:
+    cfg = config_mod.load()
+    setup_logging(cfg.data_dir)
+    cmd = sys.argv[1] if len(sys.argv) > 1 else "run"
+    if cmd == "status":
+        status(cfg)
+        return
+    if cmd == "reset-kill":
+        store = StateStore(os.path.join(cfg.data_dir, "state"))
+        store.record("risk_state", {"day": None, "day_start_equity": None, "peak": None, "kill": None, "kill_until": 0},
+                     int(time.time() * 1000))
+        print("kill switch cleared")
+        return
+    while True:
+        try:
+            PaperEngine(cfg).run()
+            return
+        except SystemExit:
+            raise
+        except Exception:
+            log.exception("engine crashed - restarting in 30s (state is recovered from the journal)")
+            time.sleep(30)
+
+
+if __name__ == "__main__":
+    main()

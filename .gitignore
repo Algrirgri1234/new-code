@@ -9,3 +9,5 @@ cards/
 .server_ip
 bt.txt
 data/
+engine_data/
+.pytest_cache/

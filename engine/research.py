@@ -1,0 +1,66 @@
+"""Research on real data: download Binance history and run the walk-forward test.
+
+    python -m engine.research --years 3 --train 365 --test 90
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import time
+
+from .backtest.metrics import fmt
+from .backtest.walkforward import walk_forward
+from .config import MARKETS, ROOT, load
+from .data.binance import BinanceHistory
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--years", type=float, default=3.0)
+    ap.add_argument("--train", type=int, default=365)
+    ap.add_argument("--test", type=int, default=90)
+    ap.add_argument("--markets", default="")
+    args = ap.parse_args()
+    cfg = load()
+    tf = cfg.strategy.tf
+    hist = BinanceHistory(os.path.join(ROOT, "data", "binance"))
+    end = int(time.time() * 1000)
+    start = end - int(args.years * 365 * 86_400_000)
+    names = args.markets.split(",") if args.markets else cfg.markets
+    bars, inst, funding = {}, {}, {}
+    print(f"downloading {args.years:g} years of {tf} candles + funding from Binance (cached)...", flush=True)
+    for name in names:
+        hl, sym, sector = MARKETS.get(name, ("", "", ""))
+        if not sym:
+            continue
+        i = hist.instrument(name, sym, sector)
+        if i is None:
+            print(f"  {name}: not on Binance, skipped")
+            continue
+        bs = [b for b in hist.candles(name, sym, tf, start, end) if b.closed]
+        if len(bs) < cfg.strategy.warmup_bars + 100:
+            print(f"  {name}: only {len(bs)} candles, skipped")
+            continue
+        bars[name], inst[name] = bs, i
+        funding[name] = hist.funding(sym, start, end)
+        print(f"  {name}: {len(bs)} candles from {time.strftime('%Y-%m-%d', time.gmtime(bs[0].t / 1000))}, "
+              f"{len(funding[name])} funding payments", flush=True)
+    print(f"\nwalk-forward: train {args.train} days -> test {args.test} days, rolling\n", flush=True)
+    res = walk_forward(cfg, bars, inst, funding, train_days=args.train, test_days=args.test,
+                       log=lambda s: print(s, flush=True))
+    print("\nOUT-OF-SAMPLE (only the test windows, stitched):")
+    print("  " + fmt(res["oos"]))
+    hold = {}
+    # buy-and-hold BTC over the same out-of-sample span, for scale
+    if "BTC" in bars and res["oos_curve"]:
+        a, b = res["oos_curve"][0][0], res["oos_curve"][-1][0]
+        px = {x.t: x.c for x in bars["BTC"]}
+        ts = sorted(t for t in px if a <= t + 14_400_000 <= b)
+        if ts:
+            hold = px[ts[-1]] / px[ts[0]] - 1
+            print(f"  (BTC buy-and-hold over the same period: {100 * hold:+.1f}%)")
+    print("\nstarting equity per window carries over; fees, slippage and funding are included")
+
+
+if __name__ == "__main__":
+    main()
