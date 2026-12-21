@@ -262,9 +262,13 @@ class PaperVenue:
                 return {"cancelled": True}
             return None
         tp_hit = pos["tp"] * ((1 + through) if long else (1 - through)) if pos.get("limit_fill") else pos["tp"]
+        be_r = getattr(self.cfg, "BE_AT_R", 0.0)
+        sl0 = pos.get("sl0", pos["sl"])                 # the stop before any move to entry
         for c in cs:
             if c.t < pos["entry_bar_ms"]:
                 continue
+            moved = pos.get("be_t") is not None and c.t > pos["be_t"]
+            sl = pos["sl"] if moved else sl0
             if c.t == pos["entry_bar_ms"]:
                 # entry minute: we can't know what came before the fill. A market fill checks only the close;
                 # a limit fill (price came to us) also takes the stop if the low/high reached it.
@@ -273,16 +277,24 @@ class PaperVenue:
                     hi, lo = (c.c, c.l) if long else (c.h, c.c)
             else:
                 hi, lo = c.h, c.l
+            stop_reason = "stop at entry" if moved else "stop hit"
             if long:
-                if lo <= pos["sl"]:
-                    return self._exit(pos, pos["sl"], "stop hit")
+                if lo <= sl:
+                    return self._exit(pos, sl, stop_reason)
                 if hi >= tp_hit:
                     return self._exit(pos, pos["tp"], "take profit")
             else:
-                if hi >= pos["sl"]:
-                    return self._exit(pos, pos["sl"], "stop hit")
+                if hi >= sl:
+                    return self._exit(pos, sl, stop_reason)
                 if lo <= tp_hit:
                     return self._exit(pos, pos["tp"], "take profit")
+            if be_r and pos.get("be_t") is None:      # move the stop to entry (+ costs) from the next candle on
+                rp = abs(pos["entry"] - sl0)
+                if (long and hi >= pos["entry"] + be_r * rp) or (not long and lo <= pos["entry"] - be_r * rp):
+                    buf = self.cfg.cost_pct() / 100
+                    pos["sl0"] = sl0
+                    pos["sl"] = pos["entry"] * (1 + buf) if long else pos["entry"] * (1 - buf)
+                    pos["be_t"] = c.t
         return None
 
     def close_position(self, pos, reason):

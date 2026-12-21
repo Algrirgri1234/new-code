@@ -335,6 +335,10 @@ class Bot:
         if pos.get("pending"):
             self.state.save()
             return
+        if pos.get("be_t") is not None and not pos.get("be_told"):
+            pos["be_told"] = True
+            self.event(now, "MOVE", pos["market"], "stop moved to entry", MUTEDC)
+            self.notifier.text(f"🔒 {pos['market']} {pos['side'].upper()}: stop moved to entry ({fmt_px(pos['sl'])}) - this trade can't lose much now.")
         if ex is None:
             held_min = (now - pos["opened_ts"]) / 60
             if held_min >= self.cfg.MAX_HOLD_MINUTES:

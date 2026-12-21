@@ -128,6 +128,7 @@ class Config:
         self.MAKER_FEE_PCT = _env("MAKER_FEE_PCT", 0.02, float)
         self.LIMIT_WAIT_MIN = _env("LIMIT_WAIT_MIN", 3, int)        # cancel the entry if not filled by then
         self.LIMIT_OFFSET_R = _env("LIMIT_OFFSET_R", 0.0, float)    # place the entry this many R better than the signal price
+        self.BE_AT_R = _env("BE_AT_R", 0.0, float)    # paper venue: move the stop to entry once the trade is this many R up (0 = off)
         self.STRATEGY["cost_pct"] = self.cost_pct()
         self.STRATEGY["max_cost_r"] = self.MAX_COST_R
         self.DATA_DIR = _env("DATA_DIR", HERE)
