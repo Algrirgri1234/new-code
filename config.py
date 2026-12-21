@@ -122,9 +122,21 @@ class Config:
         self.STRATEGY["min_tp_pct"] = 2 * 2 * self.FEE_RATE_PCT
         # skip trades whose round-trip fees + slippage would be more than this share of the risk (0 = off)
         self.MAX_COST_R = _env("MAX_COST_R", 0.0, float)
-        self.STRATEGY["cost_pct"] = 2 * (self.FEE_RATE_PCT + self.SLIPPAGE_PCT)
+        # order type: market (default) or limit = a resting entry order + a resting take-profit (lower "maker" fee).
+        # Limit orders work on the paper venue; on Binance the bot keeps using market orders.
+        self.ORDER_TYPE = _env("ORDER_TYPE", "market").lower()
+        self.MAKER_FEE_PCT = _env("MAKER_FEE_PCT", 0.02, float)
+        self.LIMIT_WAIT_MIN = _env("LIMIT_WAIT_MIN", 3, int)        # cancel the entry if not filled by then
+        self.LIMIT_OFFSET_R = _env("LIMIT_OFFSET_R", 0.0, float)    # place the entry this many R better than the signal price
+        self.STRATEGY["cost_pct"] = self.cost_pct()
         self.STRATEGY["max_cost_r"] = self.MAX_COST_R
         self.DATA_DIR = _env("DATA_DIR", HERE)
+
+    def cost_pct(self):
+        """Round-trip costs in % of the position: limit = maker entry + market stop with slippage."""
+        if self.ORDER_TYPE == "limit":
+            return self.MAKER_FEE_PCT + self.FEE_RATE_PCT + self.SLIPPAGE_PCT
+        return 2 * (self.FEE_RATE_PCT + self.SLIPPAGE_PCT)
 
     @property
     def venue_label(self):

@@ -93,32 +93,53 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
     day_start, day_bank = None, None
     bank = cfg.START_BALANCE
     fee, slip = cfg.FEE_RATE_PCT / 100, cfg.SLIPPAGE_PCT / 100
-    pos, trades, fees_total = None, [], 0.0
+    limit_mode = getattr(cfg, "ORDER_TYPE", "market") == "limit"
+    maker = getattr(cfg, "MAKER_FEE_PCT", 0.02) / 100
+    wait = max(1, int(getattr(cfg, "LIMIT_WAIT_MIN", 3) * 60_000 // step))   # candles a limit order may wait
+    through = slip              # a limit only counts as filled when price trades this far through it
+    pos, trades, fees_total, missed = None, [], 0.0, 0
     peak, max_dd = bank, 0.0
     for t in range(start_ms, end_ms, step):
-        # 1) manage the open position on the candle that opens at t
+        # 1) manage the open position (or the waiting limit order) on the candle that opens at t
         if pos:
             i = index[pos["k"]].get(t)
             if i is not None:
                 c = series[pos["k"]][i]
                 long = pos["side"] == "long"
                 exit_px = reason = None
-                if pos["held"] == 0:                 # entry candle: fill at its open
-                    pos["entry"] = c.o * (1 + slip if long else 1 - slip)
-                    pos["sl"] = pos["entry"] * (1 - pos["sl_pct"] if long else 1 + pos["sl_pct"])
-                    pos["tp"] = pos["entry"] * (1 + pos["tp_pct"] if long else 1 - pos["tp_pct"])
-                    pos["qty"] = pos["notional"] / pos["entry"]
-                if (long and c.l <= pos["sl"]) or (not long and c.h >= pos["sl"]):
-                    exit_px, reason = pos["sl"], "stop"
-                elif (long and c.h >= pos["tp"]) or (not long and c.l <= pos["tp"]):
-                    exit_px, reason = pos["tp"], "target"
-                elif (pos["held"] + 1) * step >= cfg.MAX_HOLD_MINUTES * 60_000:
-                    exit_px, reason = c.c, "time"
-                pos["held"] += 1
+                if pos.get("pending"):                   # limit entry waiting for a fill
+                    lim = pos["limit"]
+                    if (long and c.l <= lim * (1 - through)) or (not long and c.h >= lim * (1 + through)):
+                        entry = min(lim, c.o) if long else max(lim, c.o)
+                        pos.update(pending=False, entry=entry, qty=pos["notional"] / entry,
+                                   fee_open=pos["notional"] * maker, held=1)
+                        if (long and c.l <= pos["sl"]) or (not long and c.h >= pos["sl"]):   # worst case
+                            exit_px, reason = pos["sl"], "stop"
+                    else:
+                        pos["waited"] += 1
+                        if pos["waited"] >= wait:
+                            pos, missed = None, missed + 1      # not filled: cancelled, nothing paid
+                else:
+                    if pos["held"] == 0:                 # market entry: fill at the open of this candle
+                        pos["entry"] = c.o * (1 + slip if long else 1 - slip)
+                        pos["sl"] = pos["entry"] * (1 - pos["sl_pct"] if long else 1 + pos["sl_pct"])
+                        pos["tp"] = pos["entry"] * (1 + pos["tp_pct"] if long else 1 - pos["tp_pct"])
+                        pos["qty"] = pos["notional"] / pos["entry"]
+                        pos["fee_open"] = pos["notional"] * fee
+                    tp_hit = pos["tp"] * (1 + through if long else 1 - through) if limit_mode else pos["tp"]
+                    if (long and c.l <= pos["sl"]) or (not long and c.h >= pos["sl"]):
+                        exit_px, reason = pos["sl"], "stop"
+                    elif (long and c.h >= tp_hit) or (not long and c.l <= tp_hit):
+                        exit_px, reason = pos["tp"], "target"
+                    elif (pos["held"] + 1) * step >= cfg.MAX_HOLD_MINUTES * 60_000:
+                        exit_px, reason = c.c, "time"
+                    pos["held"] += 1
                 if exit_px is not None:
-                    exit_px *= (1 - slip if long else 1 + slip)
+                    maker_exit = limit_mode and reason == "target"      # resting take-profit order
+                    if not maker_exit:
+                        exit_px *= (1 - slip if long else 1 + slip)
                     gross = (exit_px - pos["entry"]) * pos["qty"] * (1 if long else -1)
-                    f = pos["notional"] * fee + exit_px * pos["qty"] * fee
+                    f = pos["fee_open"] + exit_px * pos["qty"] * (maker if maker_exit else fee)
                     pnl = max(gross - f, -pos["notional"] / pos["lev"])
                     bank += pnl
                     fees_total += f
@@ -168,11 +189,17 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                 notional = bank * cfg.MARGIN_FRACTION * lev
             pos = dict(k=best.market, side=best.side, lev=lev, notional=notional, held=0, t=t,
                        sl_pct=abs(best.price - best.sl) / best.price, tp_pct=abs(best.tp - best.price) / best.price)
+            if limit_mode:      # resting order at the signal price (or a bit better), stop/target stay where they are
+                off = getattr(cfg, "LIMIT_OFFSET_R", 0.0) * abs(best.price - best.sl)
+                lim = best.price - off if best.side == "long" else best.price + off
+                if cfg.RISK_MODE == "safe":
+                    notional = min(bank * cfg.RISK_PER_TRADE_PCT / 100 / (abs(lim - best.sl) / lim), bank * lev)
+                pos.update(pending=True, waited=0, limit=lim, sl=best.sl, tp=best.tp, notional=notional)
 
     n = len(trades)
     wins = sum(1 for x in trades if x["pnl"] > 0)
     res = dict(trades=n, per_hour=n / hours if hours else 0, wins=wins, losses=n - wins, bank=bank,
-               fees=fees_total, max_dd=max_dd,
+               fees=fees_total, max_dd=max_dd, missed=missed,
                avg_minutes=sum(x["minutes"] for x in trades) / n if n else 0,
                by_reason={r: sum(1 for x in trades if x["reason"] == r) for r in ("target", "stop", "time")},
                by_market={k: sum(1 for x in trades if x["k"] == k) for k in series})
@@ -202,6 +229,20 @@ def compare(hours=24, data=None, end_ms=None, which=1):
         ("G5 = G2 + entries 22:00-08:00 only", dict(G, S=dict(big, max_cost_r=0.25), BT_SESSION=True)),
         ("G6 = G at limit-order fees (best case)", dict(G, S=dict(big), FEE_RATE_PCT=0.02, SLIPPAGE_PCT=0.0)),
     ]
+    if which == 3:   # limit orders (lower fees) against market orders
+        S = dict(MIN_SCORE=80, RISK_MODE="safe", TREND_RATING="buy", BT_SESSION=True,
+                 SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)
+        C = dict(MIN_SCORE=80, RISK_MODE="safe", TREND_RATING="buy", BT_SESSION=True)
+        L = dict(ORDER_TYPE="limit")
+        variants = [
+            ("S = safest (server now), market", dict(S, S=dict(big, max_cost_r=0.60))),
+            ("S + limit orders", dict(S, **L, S=dict(big, max_cost_r=0.60))),
+            ("C = careful at night, market", dict(C, S=dict(big))),
+            ("C + limit orders", dict(C, **L, S=dict(big))),
+            ("C + limit, entry 0.1R better", dict(C, **L, S=dict(big), LIMIT_OFFSET_R=0.1)),
+            ("C + limit, all day", dict(C, **L, S=dict(big), BT_SESSION=False)),
+            ("C + limit, score 75", dict(C, **L, S=dict(big), MIN_SCORE=75)),
+        ]
     if which == 2:   # built on what the server runs: entries 22:00-08:00 only
         N = dict(G, BT_SESSION=True)
         variants = [
@@ -213,7 +254,7 @@ def compare(hours=24, data=None, end_ms=None, which=1):
             ("N5 = N2 + N4 + risk 0.5%", dict(N, S=dict(big, max_cost_r=0.60), SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)),
         ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
-    print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
+    print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6} {'missed':>6}")
     for name, v in variants:
         cfg = copy.deepcopy(base)
         use = loaded
@@ -226,16 +267,19 @@ def compare(hours=24, data=None, end_ms=None, which=1):
                        {tf: {k: c for k, c in ser.items() if k in val} for tf, ser in hf.items()})
             else:
                 setattr(cfg, key, val)
+        cfg.STRATEGY["cost_pct"] = cfg.cost_pct()     # order type may have changed
         r = run(hours, cfg, quiet=True, loaded=use)
         win = 100 * r["wins"] / r["trades"] if r["trades"] else 0
-        print(f"{name:40} {r['per_hour']:8.1f} {win:5.0f} {r['avg_minutes']:4.0f}m {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}%")
+        print(f"{name:40} {r['per_hour']:8.1f} {win:5.0f} {r['avg_minutes']:4.0f}m {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}% {r['missed']:6d}")
     print("\n(past prices only; funding and OI counted as neutral; a few days is still a small sample)")
 
 
 if __name__ == "__main__":
     args = [a for a in sys.argv[1:] if not a.startswith("compare")]
     hours = float(args[0]) if args else 24
-    if "compare2" in sys.argv:
+    if "compare3" in sys.argv:
+        compare(hours, which=3)
+    elif "compare2" in sys.argv:
         compare(hours, which=2)
     elif "compare" in sys.argv:
         compare(hours)
