@@ -206,10 +206,11 @@ def compare(hours=24, data=None, end_ms=None, which=1):
         N = dict(G, BT_SESSION=True)
         variants = [
             ("N = G, entries 22:00-08:00 (server now)", dict(N, S=dict(big))),
-            ("N1 = N + skip if costs > 25% of risk", dict(N, S=dict(big, max_cost_r=0.25))),
-            ("N2 = N + stop the night after -2%", dict(N, S=dict(big), SESSION_STOP_PCT=2.0)),
-            ("N3 = N + risk 0.5% per trade", dict(N, S=dict(big), RISK_PER_TRADE_PCT=0.5)),
-            ("N4 = N1 + N2 + N3", dict(N, S=dict(big, max_cost_r=0.25), SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)),
+            ("N1 = N + skip if costs > 40% of risk", dict(N, S=dict(big, max_cost_r=0.40))),
+            ("N2 = N + skip if costs > 60% of risk", dict(N, S=dict(big, max_cost_r=0.60))),
+            ("N3 = N on BTC/ETH/SOL only", dict(N, S=dict(big), ONLY=("BTC", "ETH", "SOL"))),
+            ("N4 = N + stop the night after -2%", dict(N, S=dict(big), SESSION_STOP_PCT=2.0)),
+            ("N5 = N2 + N4 + risk 0.5%", dict(N, S=dict(big, max_cost_r=0.60), SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)),
         ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
     print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
