@@ -39,19 +39,25 @@ def could_sweep(cs, p):
     return min(c.l for c in win) < min(c.l for c in prev) or max(c.h for c in win) > max(c.h for c in prev)
 
 
-def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False):
-    cfg = cfg or Config()
+def load(hours, cfg, data=None, end_ms=None):
     data = data or (BinanceData() if cfg.DATA_SOURCE == "binance" else HyperliquidData())
-    p = dict(strategy.DEFAULTS, **cfg.STRATEGY)
-    tf, step = cfg.TIMEFRAME, INTERVAL_MS[cfg.TIMEFRAME]
+    step = INTERVAL_MS[cfg.TIMEFRAME]
     end_ms = end_ms or int(time.time() * 1000) // step * step
     markets = match_markets(data.universe(), cfg)
+    span = int(hours * 3_600_000 // step)
+    return markets, fetch(data, markets, cfg.TIMEFRAME, cfg.CANDLES + span + 5, end_ms), end_ms
+
+
+def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
+    cfg = cfg or Config()
+    p = dict(strategy.DEFAULTS, **cfg.STRATEGY)
+    tf, step = cfg.TIMEFRAME, INTERVAL_MS[cfg.TIMEFRAME]
+    markets, series, end_ms = loaded or load(hours, cfg, data, end_ms)
     warm = cfg.CANDLES
     span = int(hours * 3_600_000 // step)
     if not quiet:
         print(f"backtest · {hours}h · {tf} candles · {len(markets)} markets · min score {cfg.MIN_SCORE} · "
               f"max hold {cfg.MAX_HOLD_MINUTES} min · fees {cfg.FEE_RATE_PCT}%/side")
-    series = fetch(data, markets, tf, warm + span + 5, end_ms)
     index = {k: {c.t: i for i, c in enumerate(cs)} for k, cs in series.items()}
     start_ms = end_ms - span * step
 
@@ -132,5 +138,36 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False):
     return res
 
 
+def compare(hours=24, data=None, end_ms=None):
+    """Same prices, several settings side by side."""
+    import copy
+    base = Config()
+    loaded = load(hours, base, data, end_ms)
+    variants = [
+        ("now: score 65, video leverage", dict()),
+        ("score 75", dict(MIN_SCORE=75)),
+        ("score 80 (highest without OI/funding)", dict(MIN_SCORE=80)),
+        ("score 75 + bigger targets", dict(MIN_SCORE=75, S=dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0))),
+        ("score 75 + safe (1% risk, max 5x)", dict(MIN_SCORE=75, RISK_MODE="safe")),
+        ("score 80 + bigger targets + safe", dict(MIN_SCORE=80, RISK_MODE="safe",
+                                                  S=dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0))),
+    ]
+    print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
+    print(f"{'setting':36} {'trades/h':>8} {'win%':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
+    for name, v in variants:
+        cfg = copy.deepcopy(base)
+        for key, val in v.items():
+            if key == "S":
+                cfg.STRATEGY.update(val)
+            else:
+                setattr(cfg, key, val)
+        r = run(hours, cfg, quiet=True, loaded=loaded)
+        win = 100 * r["wins"] / r["trades"] if r["trades"] else 0
+        print(f"{name:36} {r['per_hour']:8.1f} {win:5.0f} {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}%")
+    print("\n(past prices only; funding and OI counted as neutral; one day is a small sample)")
+
+
 if __name__ == "__main__":
-    run(float(sys.argv[1]) if len(sys.argv) > 1 else 24)
+    args = [a for a in sys.argv[1:] if a != "compare"]
+    hours = float(args[0]) if args else 24
+    compare(hours) if "compare" in sys.argv else run(hours)
