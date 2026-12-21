@@ -1,0 +1,123 @@
+import gzip
+import os
+
+import pytest
+
+from engine.data.collector import Collector
+from engine.data.replay import events, quality, replay
+from engine.data.store import DayFiles, read_lines
+
+DAY0 = 1_766_361_600_000          # 2025-12-22 00:00 UTC
+NAMES = {"BTC": "BTC", "xyz:NVDA": "NVDA"}
+
+
+def book_msg(coin, t, bid=100.0, ask=100.1, levels=25):
+    return {"coin": coin, "time": t,
+            "levels": [[{"px": str(bid - i * 0.1), "sz": "1.5", "n": 2} for i in range(levels)],
+                       [{"px": str(ask + i * 0.1), "sz": "2.0", "n": 3} for i in range(levels)]]}
+
+
+def trade(coin, t, tid, px=100.05, side="B"):
+    return {"coin": coin, "side": side, "px": str(px), "sz": "0.3", "time": t, "tid": tid, "hash": "0x", "users": ["a", "b"]}
+
+
+@pytest.fixture
+def col(tmp_path):
+    files = DayFiles(str(tmp_path / "md"))
+    alerts = []
+    c = Collector(files, NAMES, book_levels=20, book_every_ms=1000, silence_ms=60_000,
+                  alert=lambda lvl, text, key: alerts.append((lvl, text)))
+    c.alerts = alerts
+    return c
+
+
+def test_books_are_throttled_trimmed_and_timestamped(col, tmp_path):
+    for i in range(10):                                   # 10 updates in 0.9s -> one snapshot
+        col.on_message("l2Book", book_msg("BTC", DAY0 + i * 100 - 40), DAY0 + i * 100)
+    col.on_message("l2Book", book_msg("BTC", DAY0 + 1000), DAY0 + 1050)
+    col.files.flush()
+    rows = list(read_lines(str(tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl.gz")))
+    assert len(rows) == 2
+    assert len(rows[0]["b"]) == 20 and len(rows[0]["a"]) == 20      # top 20 levels kept
+    assert rows[0]["rt"] - rows[0]["t"] == 40                     # receive delay kept for research
+
+
+def test_trades_dedup_and_no_user_addresses(col, tmp_path):
+    msgs = [trade("BTC", DAY0 + 5, 1), trade("BTC", DAY0 + 6, 2, side="A")]
+    col.on_message("trades", msgs, DAY0 + 10)
+    col.on_message("trades", msgs, DAY0 + 5000)                   # re-sent after a reconnect
+    col.files.flush()
+    rows = list(read_lines(str(tmp_path / "md" / "2025-12-22" / "BTC.trades.jsonl.gz")))
+    assert [r["tid"] for r in rows] == [1, 2]
+    assert rows[1]["side"] == "sell" and "users" not in rows[0]
+
+
+def test_bad_and_crossed_books_are_not_recorded(col, tmp_path):
+    col.on_message("l2Book", {"coin": "BTC", "time": DAY0, "levels": [[], []]}, DAY0)
+    col.on_message("l2Book", book_msg("BTC", DAY0 + 2000, bid=101, ask=100.5), DAY0 + 2000)
+    col.files.flush()
+    assert not os.path.exists(tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl.gz")
+    kinds = [e["type"] for e in events(str(tmp_path / "md"), "2025-12-22")]
+    assert "bad_book" in kinds and "crossed_book" in kinds
+
+
+def test_disconnect_and_silence_become_gaps(col, tmp_path):
+    col.on_message("l2Book", book_msg("BTC", DAY0), DAY0)
+    col.on_status("disconnected", DAY0 + 1000)
+    col.check(DAY0 + 200_000, ["BTC"])                            # down > 2 min -> alert
+    col.on_status("connected", DAY0 + 301_000)
+    col.on_message("l2Book", book_msg("NVDA" and "xyz:NVDA", DAY0 + 301_500), DAY0 + 301_500)
+    col.check(DAY0 + 400_000, ["BTC", "NVDA"])                    # BTC silent since DAY0
+    col.on_message("l2Book", book_msg("BTC", DAY0 + 410_000), DAY0 + 410_000)
+    gaps = [e for e in events(str(tmp_path / "md"), "2025-12-22") if e["type"] == "gap"]
+    assert any(g["kind"] == "ws_down" and g["seconds"] == 300.0 for g in gaps)
+    assert any(g["kind"] == "silent" and g["market"] == "BTC" for g in gaps)
+    assert any(lvl == "error" for lvl, _ in col.alerts)
+
+
+def test_day_rollover_and_replay_order(col, tmp_path):
+    col.on_message("l2Book", book_msg("BTC", DAY0 + 86_399_000), DAY0 + 86_399_500)
+    col.on_message("trades", [trade("xyz:NVDA", DAY0 + 86_399_700, 7)], DAY0 + 86_399_800)
+    col.on_message("l2Book", book_msg("BTC", DAY0 + 86_400_500), DAY0 + 86_400_600)   # next day
+    col.files.flush()
+    root = str(tmp_path / "md")
+    assert sorted(os.listdir(root)) == ["2025-12-22", "2025-12-23"]
+    seq = [(rt, m, k) for rt, m, k, _ in replay(root, "2025-12-22")]
+    assert seq == [(DAY0 + 86_399_500, "BTC", "book"), (DAY0 + 86_399_800, "NVDA", "trades")]
+
+
+def test_torn_gzip_tail_is_tolerated(col, tmp_path):
+    for i in range(5):
+        col.on_message("l2Book", book_msg("BTC", DAY0 + i * 2000), DAY0 + i * 2000)
+    col.files.close()
+    p = tmp_path / "md" / "2025-12-22" / "BTC.book.jsonl.gz"
+    data = p.read_bytes()
+    p.write_bytes(data[:-7])                                      # power cut mid-write
+    rows = list(read_lines(str(p)))
+    assert 0 < len(rows) <= 5
+
+
+def test_candles_written_once(col, tmp_path):
+    have = set()
+    rows = [{"t": DAY0 + i * 60_000, "o": "1", "h": "2", "l": "0.5", "c": "1.5", "v": "10"} for i in range(5)]
+    assert col.record_candles("BTC", rows, DAY0 + 400_000, have) == 5
+    assert col.record_candles("BTC", rows, DAY0 + 500_000, have) == 0
+
+
+def test_prune_keeps_today_and_drops_oldest(tmp_path):
+    files = DayFiles(str(tmp_path / "md"))
+    for d in ("2025-12-18", "2025-12-19", "2025-12-20", "2025-12-21", "2025-12-22"):
+        os.makedirs(tmp_path / "md" / d)
+    removed = files.prune(keep_days=3, min_free_bytes=0, today="2025-12-22")
+    assert removed == ["2025-12-18", "2025-12-19"]
+    removed = files.prune(keep_days=99, min_free_bytes=10**18, today="2025-12-22")   # "disk full"
+    assert removed == ["2025-12-20", "2025-12-21"] and files.days() == ["2025-12-22"]
+
+
+def test_quality_report(col, tmp_path):
+    for i in range(0, 600, 2):                                    # 10 minutes, a book every 2 s
+        col.on_message("l2Book", book_msg("BTC", DAY0 + i * 1000), DAY0 + i * 1000 + 30)
+    col.files.flush()
+    q = quality(str(tmp_path / "md"), "2025-12-22")["BTC"]
+    assert q["books"] == 300 and q["coverage"] == 1.0
+    assert q["spread_bps_median"] == pytest.approx(10.0, rel=0.01) and q["max_delay_ms"] == 30

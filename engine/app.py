@@ -29,12 +29,12 @@ from .system import System
 log = logging.getLogger("engine.app")
 
 
-def setup_logging(d: str) -> None:
+def setup_logging(d: str, filename: str = "engine.log") -> None:
     os.makedirs(d, exist_ok=True)
     fmt = logging.Formatter("%(asctime)s %(levelname)s %(name)s | %(message)s")
     root = logging.getLogger()
     root.setLevel(logging.INFO)
-    fh = RotatingFileHandler(os.path.join(d, "engine.log"), maxBytes=5_000_000, backupCount=3)
+    fh = RotatingFileHandler(os.path.join(d, filename), maxBytes=5_000_000, backupCount=3)
     fh.setFormatter(fmt)
     sh = logging.StreamHandler(sys.stdout)
     sh.setFormatter(fmt)

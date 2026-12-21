@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # The new trading engine (paper trading). Run from ~/new-code:
+#   bash engine.sh collect-install   PHASE 1: run the tests, then install and start the data recorder (no trading)
+#   bash engine.sh collect-status    recorder state, today's data quality, last log lines
 #   bash engine.sh test       run the unit tests
 #   bash engine.sh research   download years of Binance data and run the walk-forward test (in the background)
 #   bash engine.sh install    run the tests, then install and start the paper engine as a service
@@ -57,6 +59,42 @@ UNIT
     sleep 20
     bash "$DIR/engine.sh" status
     ;;
+  collect-install)
+    "$PY" -m pip install -q -r requirements.txt || exit 1
+    echo "running the unit tests first..."
+    if ! "$PY" -m pytest -q tests; then
+      echo "❌ tests failed - not starting the recorder"; exit 1
+    fi
+    sudo tee /etc/systemd/system/md-collector.service >/dev/null <<UNIT
+[Unit]
+Description=Market data recorder (phase 1, no trading)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$(whoami)
+WorkingDirectory=$DIR
+ExecStart=$PY -m engine.collector
+Restart=always
+RestartSec=20
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now md-collector
+    sudo systemctl restart md-collector
+    echo "waiting 45s for data..."
+    sleep 45
+    bash "$DIR/engine.sh" collect-status
+    ;;
+  collect-status)
+    echo "recorder: $(systemctl is-active md-collector 2>/dev/null)"
+    "$PY" -m engine.data.replay 2>/dev/null | grep -v INFO
+    df -h "$DIR" | tail -1 | awk '{print "disk free: "$4" of "$2}'
+    tail -n 6 "$DIR/engine_data/collector.log" 2>/dev/null | grep -v -i token
+    ;;
   status)
     echo "service: $(systemctl is-active quant-engine 2>/dev/null)"
     "$PY" -m engine.app status 2>/dev/null | grep -v "INFO"
@@ -66,6 +104,6 @@ UNIT
     sudo systemctl stop quant-engine && echo "engine stopped"
     ;;
   *)
-    sed -n '2,9p' "$0"
+    sed -n '2,11p' "$0"
     ;;
 esac

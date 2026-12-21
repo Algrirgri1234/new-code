@@ -132,8 +132,9 @@ class HyperliquidWS:
     """
 
     def __init__(self, coins: Dict[str, str], tf: str, out: "queue.Queue", depth_bps: float = 10.0,
-                 url: str = WS_URL, book_every_ms: int = 1000):
+                 url: str = WS_URL, book_every_ms: int = 1000, channels=("candle", "l2Book"), raw: bool = False):
         self.coins, self.tf, self.out, self.depth_bps, self.url = coins, tf, out, depth_bps, url
+        self.channels, self.raw = tuple(channels), raw
         self.by_coin = {v: k for k, v in coins.items()}
         self.book_every_ms = book_every_ms
         self._last_book: Dict[str, int] = {}
@@ -157,8 +158,12 @@ class HyperliquidWS:
 
     def _subscriptions(self) -> Iterable[dict]:
         for coin in self.coins.values():
-            yield {"type": "candle", "coin": coin, "interval": self.tf}
-            yield {"type": "l2Book", "coin": coin}
+            if "candle" in self.channels:
+                yield {"type": "candle", "coin": coin, "interval": self.tf}
+            if "l2Book" in self.channels:
+                yield {"type": "l2Book", "coin": coin}
+            if "trades" in self.channels:
+                yield {"type": "trades", "coin": coin}
 
     def _run(self):
         import websocket  # websocket-client
@@ -211,6 +216,10 @@ class HyperliquidWS:
 
     def _handle(self, m: dict):
         ch, data = m.get("channel"), m.get("data")
+        if self.raw:                       # collector: every message as received, with our own receive time
+            if ch in ("l2Book", "trades", "candle"):
+                self.out.put(("raw", ch, data, int(time.time() * 1000)))
+            return
         if ch == "candle" and isinstance(data, dict):
             name = self.by_coin.get(data.get("s"))
             if name:
