@@ -55,6 +55,23 @@ def load(hours, cfg, data=None, end_ms=None, with_trend=True):
     return markets, series, end_ms, htf
 
 
+def _tz(name):
+    from datetime import timedelta, timezone
+    try:
+        from zoneinfo import ZoneInfo
+        return ZoneInfo(name)
+    except Exception:
+        return timezone(timedelta(hours=3))
+
+
+def _in_session(cfg, t_ms, tz):
+    from datetime import datetime
+    lt = datetime.fromtimestamp(t_ms / 1000, tz).time()
+    s = datetime.strptime(cfg.SESSION_START, "%H:%M").time()
+    e = datetime.strptime(cfg.SESSION_END, "%H:%M").time()
+    return (s <= lt < e) if s < e else (lt >= s or lt < e)
+
+
 def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
     cfg = cfg or Config()
     p = dict(strategy.DEFAULTS, **cfg.STRATEGY)
@@ -69,6 +86,8 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
     index = {k: {c.t: i for i, c in enumerate(cs)} for k, cs in series.items()}
     start_ms = end_ms - span * step
 
+    sess = getattr(cfg, "BT_SESSION", False) and not cfg.ALWAYS_ON   # entries only inside the session
+    tz = _tz(cfg.TIMEZONE)
     bank = cfg.START_BALANCE
     fee, slip = cfg.FEE_RATE_PCT / 100, cfg.SLIPPAGE_PCT / 100
     pos, trades, fees_total = None, [], 0.0
@@ -107,6 +126,8 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                     pos = None
             if pos or bank <= cfg.START_BALANCE * cfg.HALT_AT_PCT / 100:
                 continue
+        if sess and not _in_session(cfg, t, tz):
+            continue
         # 2) look for a setup on the candles closed before t
         best = None
         for k, cs in series.items():
@@ -160,13 +181,15 @@ def compare(hours=24, data=None, end_ms=None):
     base = Config()
     loaded = load(hours, base, data, end_ms)
     big = dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0)
+    G = dict(MIN_SCORE=80, RISK_MODE="safe", TREND_RATING="buy")
     variants = [
-        ("A 80 + far targets + safe", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big))),
-        ("G = A + trend rating BUY 15m+1h", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big), TREND_RATING="buy")),
-        ("H = A + trend rating STRONG", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big), TREND_RATING="strong")),
-        ("I = 75 + far + safe + rating BUY", dict(MIN_SCORE=75, RISK_MODE="safe", S=dict(big), TREND_RATING="buy")),
-        ("J = 70 + far + safe + rating BUY", dict(MIN_SCORE=70, RISK_MODE="safe", S=dict(big), TREND_RATING="buy")),
-        ("K = G with video leverage", dict(MIN_SCORE=80, S=dict(big), TREND_RATING="buy")),
+        ("G = 80 + far + safe + rating BUY", dict(G, S=dict(big))),
+        ("G1 = G, entries 22:00-08:00 only", dict(G, S=dict(big), BT_SESSION=True)),
+        ("G2 = G + skip if costs > 25% of risk", dict(G, S=dict(big, max_cost_r=0.25))),
+        ("G3 = G + skip if costs > 40% of risk", dict(G, S=dict(big, max_cost_r=0.40))),
+        ("G4 = G on BTC/ETH/SOL only", dict(G, S=dict(big), ONLY=("BTC", "ETH", "SOL"))),
+        ("G5 = G2 + entries 22:00-08:00 only", dict(G, S=dict(big, max_cost_r=0.25), BT_SESSION=True)),
+        ("G6 = G at limit-order fees (best case)", dict(G, S=dict(big), FEE_RATE_PCT=0.02, SLIPPAGE_PCT=0.0)),
     ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
     print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")

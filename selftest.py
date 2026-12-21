@@ -122,7 +122,8 @@ def run():
 
     tz = botmod.get_tz(cfg.TIMEZONE)
     start = datetime(2026, 12, 20, 21, 30, tzinfo=tz).timestamp()
-    history_min = 2 * 1440
+    # the trend rating needs 60+ closed 1h candles, so give it 4 days of history when it is on
+    history_min = (4 if os.environ.get("TREND_RATING", "off").lower() != "off" else 2) * 1440
     data = SyntheticData(int((start - history_min * 60) * 1000), history_min + 12 * 60)
     clock = SimClock(start)
     data.clock_ms = lambda: clock.now() * 1000

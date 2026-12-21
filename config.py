@@ -118,6 +118,10 @@ class Config:
             self.MARKETS = [m for m in self.MARKETS if m[0] in only]
         # fee guard: skip a setup whose target is closer than 2 round trips of fees
         self.STRATEGY["min_tp_pct"] = 2 * 2 * self.FEE_RATE_PCT
+        # skip trades whose round-trip fees + slippage would be more than this share of the risk (0 = off)
+        self.MAX_COST_R = _env("MAX_COST_R", 0.0, float)
+        self.STRATEGY["cost_pct"] = 2 * (self.FEE_RATE_PCT + self.SLIPPAGE_PCT)
+        self.STRATEGY["max_cost_r"] = self.MAX_COST_R
         self.DATA_DIR = _env("DATA_DIR", HERE)
 
     @property
