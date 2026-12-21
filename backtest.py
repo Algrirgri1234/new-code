@@ -56,6 +56,118 @@ def load(hours, cfg, data=None, end_ms=None, with_trend=True):
     return markets, series, end_ms, htf
 
 
+_RATING_CACHE = {}
+_G = {}
+
+
+def _scan_market(k):
+    m, cs, warm, p, sp = _G["markets"][k], _G["series"][k], _G["warm"], _G["p"], _G["sp"]
+    out = {}
+    for i in range(warm, len(cs)):
+        window = cs[i - warm:i]
+        if could_sweep(window, p):
+            sig = strategy.analyze(m, window, None, None, sp)
+            if sig.side:
+                out[cs[i].t] = sig
+    return k, out
+
+
+def precompute(cfg, loaded):
+    """Every setup the strategy sees, per market and candle, computed once (in parallel) and reused by all settings."""
+    import multiprocessing as mp
+    markets, series, _, _ = loaded
+    _G.update(markets=markets, series=series, warm=cfg.CANDLES, p=dict(strategy.DEFAULTS, **cfg.STRATEGY),
+              sp=dict(cfg.STRATEGY))
+    keys = list(series)
+    try:
+        with mp.get_context("fork").Pool(min(len(keys), os.cpu_count() or 1)) as pool:
+            res = pool.map(_scan_market, keys)
+    except Exception:
+        res = [_scan_market(k) for k in keys]
+    return dict(res)
+
+
+class BinanceHistory(BinanceData):
+    """Binance USDT-M candles going back months (paged downloads, cached on disk)."""
+
+    def __init__(self, cache_dir):
+        super().__init__()
+        self.cache_dir = cache_dir
+        os.makedirs(cache_dir, exist_ok=True)
+
+    def candles(self, m, interval, n, now_ms):
+        import json
+        from models import Candle
+        step = INTERVAL_MS[interval]
+        end = now_ms // step * step
+        start = end - n * step
+        path = os.path.join(self.cache_dir, f"{m.symbol.split(':')[0].replace('/', '')}_{interval}.json")
+        have = {}
+        if os.path.exists(path):
+            with open(path) as f:
+                have = {row[0]: row for row in json.load(f)}
+        if not have or min(have) > start or max(have) < end - step:
+            since = start
+            while since < end:
+                batch = self.ex.fetch_ohlcv(m.symbol, interval, since=since, limit=1500)
+                if not batch:
+                    break
+                for row in batch:
+                    have[row[0]] = row
+                nxt = batch[-1][0] + step
+                if nxt <= since:
+                    break
+                since = nxt
+            with open(path, "w") as f:
+                json.dump([have[t] for t in sorted(have)], f)
+        return [Candle(r[0], float(r[1]), float(r[2]), float(r[3]), float(r[4]), float(r[5]))
+                for t, r in sorted(have.items()) if start <= t <= end]
+
+
+def pro(days=180, oos_days=60):
+    """The professional check: months of Binance prices, tuned on the first part, confirmed on the last part."""
+    import copy
+    os.environ["SPEED"] = "normal"
+    base = Config()
+    base.DATA_SOURCE = "binance"
+    hours, oos_h = days * 24, oos_days * 24
+    print(f"downloading {days} days of Binance {base.TIMEFRAME} candles (cached after the first time)...", flush=True)
+    data = BinanceHistory(os.path.join(os.path.dirname(os.path.abspath(__file__)), "data"))
+    loaded = load(hours, base, data)
+    markets, series, end_ms, htf = loaded
+    print(f"markets: {', '.join(series)}", flush=True)
+    big = dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0)
+    cfg0 = copy.deepcopy(base)
+    cfg0.STRATEGY.update(big)
+    t0 = time.time()
+    pre = precompute(cfg0, loaded)
+    print(f"setups found: {sum(len(v) for v in pre.values())} ({time.time() - t0:.0f}s)\n", flush=True)
+    A = dict(RISK_MODE="safe", MIN_SCORE=80, TREND_RATING="buy", ORDER_TYPE="limit", LIMIT_WAIT_MIN=5)
+    variants = [
+        ("A = slow (server now)", dict(A)),
+        ("B = A with market orders", dict(A, ORDER_TYPE="market")),
+        ("C = A + stop to entry at +1R", dict(A, BE_AT_R=1.0)),
+        ("D = A, score 75", dict(A, MIN_SCORE=75)),
+        ("E = A, score 85", dict(A, MIN_SCORE=85)),
+        ("F = A, night only", dict(A, BT_SESSION=True)),
+    ]
+    first = f"first {days - oos_days} days"
+    last = f"last {oos_days} days"
+    print(f"{'setting':32} {'period':14} {'trades':>6} {'win%':>5} {'avgR':>6} {'PF':>5} {'end $':>8} {'worst':>6}")
+    for name, v in variants:
+        cfg = copy.deepcopy(cfg0)
+        for key, val in v.items():
+            setattr(cfg, key, val)
+        cfg.STRATEGY["cost_pct"] = cfg.cost_pct()
+        for label, h, e in ((first, hours - oos_h, end_ms - oos_h * 3_600_000), (last, oos_h, end_ms)):
+            r = run(h, cfg, quiet=True, loaded=(markets, series, e, htf), pre=pre)
+            win = 100 * r["wins"] / r["trades"] if r["trades"] else 0
+            pf = f"{r['pf']:5.2f}" if r["pf"] != float("inf") else "  inf"
+            print(f"{name if label == first else '':32} {label:14} {r['trades']:6d} {win:5.0f} {r['avg_r']:6.2f} {pf} "
+                  f"{r['bank']:8.2f} {r['max_dd']:5.0f}%", flush=True)
+    print("\n(start $100 in each period · fees 0.05% market / 0.02% limit · funding and OI not included)")
+
+
 def _tz(name):
     from datetime import timedelta, timezone
     try:
@@ -73,7 +185,7 @@ def _in_session(cfg, t_ms, tz):
     return (s <= lt < e) if s < e else (lt >= s or lt < e)
 
 
-def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
+def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None, pre=None):
     cfg = cfg or Config()
     p = dict(strategy.DEFAULTS, **cfg.STRATEGY)
     tf, step = cfg.TIMEFRAME, INTERVAL_MS[cfg.TIMEFRAME]
@@ -100,6 +212,8 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
     through = slip              # a limit only counts as filled when price trades this far through it
     pos, trades, fees_total, missed = None, [], 0.0, 0
     peak, max_dd = bank, 0.0
+    be_r = getattr(cfg, "BE_AT_R", 0.0)          # move the stop to entry (+ costs) once the trade is this many R up
+    be_buf = cfg.cost_pct() / 100
     for t in range(start_ms, end_ms, step):
         # 1) manage the open position (or the waiting limit order) on the candle that opens at t
         if pos:
@@ -127,13 +241,19 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                         pos["tp"] = pos["entry"] * (1 + pos["tp_pct"] if long else 1 - pos["tp_pct"])
                         pos["qty"] = pos["notional"] / pos["entry"]
                         pos["fee_open"] = pos["notional"] * fee
+                    pos.setdefault("risk_px", abs(pos["entry"] - pos["sl"]))
                     tp_hit = pos["tp"] * (1 + through if long else 1 - through) if limit_mode else pos["tp"]
                     if (long and c.l <= pos["sl"]) or (not long and c.h >= pos["sl"]):
-                        exit_px, reason = pos["sl"], "stop"
+                        exit_px, reason = pos["sl"], ("breakeven" if pos.get("be") else "stop")
                     elif (long and c.h >= tp_hit) or (not long and c.l <= tp_hit):
                         exit_px, reason = pos["tp"], "target"
                     elif (pos["held"] + 1) * step >= cfg.MAX_HOLD_MINUTES * 60_000:
                         exit_px, reason = c.c, "time"
+                    elif be_r and not pos.get("be"):          # takes effect from the next candle
+                        rp = pos["risk_px"]
+                        if (long and c.h >= pos["entry"] + be_r * rp) or (not long and c.l <= pos["entry"] - be_r * rp):
+                            pos["sl"] = pos["entry"] * (1 + be_buf) if long else pos["entry"] * (1 - be_buf)
+                            pos["be"] = True
                     pos["held"] += 1
                 if exit_px is not None:
                     maker_exit = limit_mode and reason == "target"      # resting take-profit order
@@ -144,7 +264,8 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                     pnl = max(gross - f, -pos["notional"] / pos["lev"])
                     bank += pnl
                     fees_total += f
-                    trades.append(dict(k=pos["k"], side=pos["side"], lev=pos["lev"], pnl=pnl, fee=f,
+                    risk_usd = pos["qty"] * pos.get("risk_px", abs(pos["entry"] - pos["sl"])) or 1e-9
+                    trades.append(dict(k=pos["k"], side=pos["side"], lev=pos["lev"], pnl=pnl, fee=f, r=pnl / risk_usd,
                                        reason=reason, minutes=pos["held"] * step / 60_000, t=pos["t"]))
                     peak = max(peak, bank)
                     max_dd = max(max_dd, (peak - bank) / peak * 100 if peak else 0)
@@ -164,20 +285,28 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
         # 2) look for a setup on the candles closed before t
         best = None
         for k, cs in series.items():
-            i = index[k].get(t)
-            if i is None or i < warm:
-                continue
-            window = cs[i - warm:i]
-            if not could_sweep(window, p):
-                continue
-            sig = strategy.analyze(markets[k], window, None, None, cfg.STRATEGY)
+            if pre is not None:
+                sig = pre.get(k, {}).get(t)
+                if sig is None:
+                    continue
+            else:
+                i = index[k].get(t)
+                if i is None or i < warm:
+                    continue
+                window = cs[i - warm:i]
+                if not could_sweep(window, p):
+                    continue
+                sig = strategy.analyze(markets[k], window, None, None, cfg.STRATEGY)
             if sig.side and sig.score >= cfg.MIN_SCORE and (best is None or sig.score > best.score):
                 if cfg.TREND_RATING != "off":
                     rs = {}
                     for tf, ser in htf.items():
                         if k in ser:
                             j = bisect.bisect_right(htimes[tf][k], t - INTERVAL_MS[tf])  # closed by t
-                            rs[tf] = ratings.rating(ser[k][max(0, j - 300):j])
+                            key = (id(ser[k]), j)
+                            if key not in _RATING_CACHE:
+                                _RATING_CACHE[key] = ratings.rating(ser[k][max(0, j - 300):j])
+                            rs[tf] = _RATING_CACHE[key]
                     if not ratings.trend_ok(sig.side, rs, cfg.TREND_RATING):
                         continue
                 best = sig
@@ -199,8 +328,12 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
 
     n = len(trades)
     wins = sum(1 for x in trades if x["pnl"] > 0)
+    gains = sum(x["pnl"] for x in trades if x["pnl"] > 0)
+    losses_ = -sum(x["pnl"] for x in trades if x["pnl"] < 0)
     res = dict(trades=n, per_hour=n / hours if hours else 0, wins=wins, losses=n - wins, bank=bank,
                fees=fees_total, max_dd=max_dd, missed=missed,
+               avg_r=sum(x["r"] for x in trades) / n if n else 0.0,
+               pf=gains / losses_ if losses_ else (float("inf") if gains else 0.0),
                avg_minutes=sum(x["minutes"] for x in trades) / n if n else 0,
                by_reason={r: sum(1 for x in trades if x["reason"] == r) for r in ("target", "stop", "time")},
                by_market={k: sum(1 for x in trades if x["k"] == k) for k in series})
@@ -295,6 +428,10 @@ def compare(hours=24, data=None, end_ms=None, which=1):
 
 
 if __name__ == "__main__":
+    if "pro" in sys.argv:
+        nums = [a for a in sys.argv[1:] if a.replace(".", "").isdigit()]
+        pro(int(nums[0]) if nums else 180, int(nums[1]) if len(nums) > 1 else 60)
+        sys.exit(0)
     if "normal" in sys.argv:            # test the slower 5-minute mode
         os.environ["SPEED"] = "normal"
     args = [a for a in sys.argv[1:] if not a.startswith("compare") and a != "normal"]
