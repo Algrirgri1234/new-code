@@ -171,6 +171,16 @@ def check_format(tok):
 def main():
     env = read_env()
     token, chat = env.get("TELEGRAM_TOKEN", ""), env.get("TELEGRAM_CHAT_ID", "")
+    if os.environ.get("PERPS_NONINTERACTIVE"):   # set up from a script: check, never ask
+        if not token:
+            print("No Telegram token yet. Later run: bash telegram.sh")
+            return
+        status, why = test_message(token, chat) if chat else ("refused", "no chat id yet")
+        if status == "ok":
+            print("Telegram works ✅")
+        else:
+            print(f"Telegram isn't connected yet ({why}). Send any message to your bot in Telegram; it connects by itself.")
+        return
     if token and chat:
         status, why = test_message(token, chat)
         if status in ("ok", "network"):
