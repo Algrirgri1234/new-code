@@ -104,6 +104,15 @@ class Config:
             self.CANDLES = 300
             self.OI_WINDOW_MIN = 15
             self.STRATEGY = {}
+        trend = _env("TREND_FILTER_BARS", 0, int)   # 0 = off; e.g. 120 on 1-minute candles = 2 hours
+        if trend:
+            self.STRATEGY["trend_len"] = trend
+        for k, v in (("tp_min_r", "TP_MIN_R"), ("tp_default_r", "TP_DEFAULT_R"), ("tp_max_r", "TP_MAX_R")):
+            if _env(v, None, float) is not None:
+                self.STRATEGY[k] = _env(v, None, float)
+        only = [x.strip().upper() for x in _env("ONLY_MARKETS", "").split(",") if x.strip()]
+        if only:
+            self.MARKETS = [m for m in self.MARKETS if m[0] in only]
         # fee guard: skip a setup whose target is closer than 2 round trips of fees
         self.STRATEGY["min_tp_pct"] = 2 * 2 * self.FEE_RATE_PCT
         self.DATA_DIR = _env("DATA_DIR", HERE)

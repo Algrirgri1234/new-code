@@ -143,28 +143,33 @@ def compare(hours=24, data=None, end_ms=None):
     import copy
     base = Config()
     loaded = load(hours, base, data, end_ms)
+    big = dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0)
     variants = [
-        ("now: score 65, video leverage", dict()),
-        ("score 75", dict(MIN_SCORE=75)),
-        ("score 80 (highest without OI/funding)", dict(MIN_SCORE=80)),
-        ("score 75 + bigger targets", dict(MIN_SCORE=75, S=dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0))),
-        ("score 75 + safe (1% risk, max 5x)", dict(MIN_SCORE=75, RISK_MODE="safe")),
-        ("score 80 + bigger targets + safe", dict(MIN_SCORE=80, RISK_MODE="safe",
-                                                  S=dict(tp_min_r=1.5, tp_default_r=2.0, tp_max_r=3.0))),
+        ("A best so far: 80 + far targets + safe", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big))),
+        ("B = A + trend filter", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big, trend_len=120))),
+        ("C = 75 + far targets + safe + trend", dict(MIN_SCORE=75, RISK_MODE="safe", S=dict(big, trend_len=120))),
+        ("D = 70 + far targets + safe + trend", dict(MIN_SCORE=70, RISK_MODE="safe", S=dict(big, trend_len=120))),
+        ("E = B on BTC/ETH/SOL only", dict(MIN_SCORE=80, RISK_MODE="safe", S=dict(big, trend_len=120),
+                                           ONLY=["BTC", "ETH", "SOL"])),
+        ("F = B with video leverage", dict(MIN_SCORE=80, S=dict(big, trend_len=120))),
     ]
     print(f"same {hours}h of real {base.TIMEFRAME} prices · start $100 each\n")
-    print(f"{'setting':36} {'trades/h':>8} {'win%':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
+    print(f"{'setting':40} {'trades/h':>8} {'win%':>5} {'hold':>5} {'end $':>8} {'fees $':>7} {'worst':>6}")
     for name, v in variants:
         cfg = copy.deepcopy(base)
+        use = loaded
         for key, val in v.items():
             if key == "S":
                 cfg.STRATEGY.update(val)
+            elif key == "ONLY":
+                mk, se, e = loaded
+                use = ({k: m for k, m in mk.items() if k in val}, {k: c for k, c in se.items() if k in val}, e)
             else:
                 setattr(cfg, key, val)
-        r = run(hours, cfg, quiet=True, loaded=loaded)
+        r = run(hours, cfg, quiet=True, loaded=use)
         win = 100 * r["wins"] / r["trades"] if r["trades"] else 0
-        print(f"{name:36} {r['per_hour']:8.1f} {win:5.0f} {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}%")
-    print("\n(past prices only; funding and OI counted as neutral; one day is a small sample)")
+        print(f"{name:40} {r['per_hour']:8.1f} {win:5.0f} {r['avg_minutes']:4.0f}m {r['bank']:8.2f} {r['fees']:7.2f} {r['max_dd']:5.0f}%")
+    print("\n(past prices only; funding and OI counted as neutral; a few days is still a small sample)")
 
 
 if __name__ == "__main__":

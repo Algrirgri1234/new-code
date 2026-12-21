@@ -69,6 +69,15 @@ def atr(candles: List[Candle], n: int = 14) -> float:
     return a
 
 
+def ema_last(values, n):
+    """Exponential moving average of values, last value only."""
+    k = 2 / (n + 1)
+    e = values[0]
+    for v in values[1:]:
+        e = v * k + e * (1 - k)
+    return e
+
+
 def find_pivots(candles: List[Candle], left: int, right: int):
     highs, lows = [], []
     for i in range(left, len(candles) - right):
@@ -247,6 +256,16 @@ def analyze(m: MarketInfo, candles: List[Candle], ctx: Optional[Ctx],
         return sig
 
     score, side, lv, wick, d = best
+    n_tr = p.get("trend_len") or 0
+    if n_tr and len(candles) > n_tr + 20:
+        closes = [c.c for c in candles]
+        e_now, e_prev = ema_last(closes, n_tr), ema_last(closes[:-15], n_tr)
+        up = closes[-1] > e_now and e_now > e_prev
+        down = closes[-1] < e_now and e_now < e_prev
+        if (side == "long" and not up) or (side == "short" and not down):
+            sig.score = min(score, 50)
+            sig.reason = "against the trend"
+            return sig
     swept = (lv.price - 0.1 * a if lv.kind == "low" else lv.price + 0.1 * a, lv.usd, lv.touches, lv.kind)
     sig.stop_clusters = [swept] + [s for s in sig.stop_clusters if abs(s[0] - swept[0]) > 1e-12][:1]
     if side == "long":
