@@ -4,6 +4,6 @@
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 pkill -f "python.*backtest.py" 2>/dev/null
-nohup "$DIR/venv/bin/python" "$DIR/backtest.py" "$@" > "$DIR/bt.txt" 2>&1 &
+nohup "$DIR/venv/bin/python" -u "$DIR/backtest.py" "$@" > "$DIR/bt.txt" 2>&1 &
 sleep 2
 tail -n +1 -f "$DIR/bt.txt"
