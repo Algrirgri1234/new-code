@@ -8,6 +8,7 @@ leverage, a stop and a target on every trade, the max-hold limit, fees and slipp
 Funding and open-interest history aren't available for the past, so they count as neutral.
 """
 import bisect
+import os
 import sys
 import time
 
@@ -144,7 +145,7 @@ def run(hours=24, cfg=None, data=None, end_ms=None, quiet=False, loaded=None):
                     bank += pnl
                     fees_total += f
                     trades.append(dict(k=pos["k"], side=pos["side"], lev=pos["lev"], pnl=pnl, fee=f,
-                                       reason=reason, minutes=pos["held"], t=pos["t"]))
+                                       reason=reason, minutes=pos["held"] * step / 60_000, t=pos["t"]))
                     peak = max(peak, bank)
                     max_dd = max(max_dd, (peak - bank) / peak * 100 if peak else 0)
                     pos = None
@@ -229,6 +230,16 @@ def compare(hours=24, data=None, end_ms=None, which=1):
         ("G5 = G2 + entries 22:00-08:00 only", dict(G, S=dict(big, max_cost_r=0.25), BT_SESSION=True)),
         ("G6 = G at limit-order fees (best case)", dict(G, S=dict(big), FEE_RATE_PCT=0.02, SLIPPAGE_PCT=0.0)),
     ]
+    if which == 4:   # for the slower 5-minute mode (run with "normal"): bigger moves, so fees weigh less
+        B = dict(RISK_MODE="safe", S=dict(big))
+        variants = [
+            ("P0 = 5m, score 70, safe", dict(B, MIN_SCORE=70)),
+            ("P1 = 5m, score 80, safe", dict(B, MIN_SCORE=80)),
+            ("P2 = P1 + rating BUY", dict(B, MIN_SCORE=80, TREND_RATING="buy")),
+            ("P3 = P2, entries 22:00-08:00 only", dict(B, MIN_SCORE=80, TREND_RATING="buy", BT_SESSION=True)),
+            ("P4 = P2 + limit orders", dict(B, MIN_SCORE=80, TREND_RATING="buy", ORDER_TYPE="limit")),
+            ("P5 = P0 + rating BUY + limit", dict(B, MIN_SCORE=70, TREND_RATING="buy", ORDER_TYPE="limit")),
+        ]
     if which == 3:   # limit orders (lower fees) against market orders
         S = dict(MIN_SCORE=80, RISK_MODE="safe", TREND_RATING="buy", BT_SESSION=True,
                  SESSION_STOP_PCT=2.0, RISK_PER_TRADE_PCT=0.5)
@@ -275,9 +286,13 @@ def compare(hours=24, data=None, end_ms=None, which=1):
 
 
 if __name__ == "__main__":
-    args = [a for a in sys.argv[1:] if not a.startswith("compare")]
+    if "normal" in sys.argv:            # test the slower 5-minute mode
+        os.environ["SPEED"] = "normal"
+    args = [a for a in sys.argv[1:] if not a.startswith("compare") and a != "normal"]
     hours = float(args[0]) if args else 24
-    if "compare3" in sys.argv:
+    if "compare4" in sys.argv:
+        compare(hours, which=4)
+    elif "compare3" in sys.argv:
         compare(hours, which=3)
     elif "compare2" in sys.argv:
         compare(hours, which=2)
