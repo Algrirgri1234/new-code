@@ -1,3 +1,4 @@
+from decimal import Decimal
 import pytest
 
 from engine.core.events import Fill, Side
@@ -14,12 +15,12 @@ def test_open_add_reduce_flip():
     pf.apply_fill(f(Side.BUY, 1, 100))
     pf.apply_fill(f(Side.BUY, 1, 110))
     p = pf.pos("BTC")
-    assert p.qty == 2 and p.avg_px == pytest.approx(105)
+    assert p.qty == 2 and float(p.avg_px) == pytest.approx(105)
     r = pf.apply_fill(f(Side.SELL, 1, 120, fee=1))
-    assert r == pytest.approx(15) and pf.cash == pytest.approx(1014)
+    assert float(r) == pytest.approx(15) and float(pf.cash) == pytest.approx(1014)
     pf.apply_fill(f(Side.SELL, 3, 100))                  # flip to short 2 at 100
     assert p.qty == -2 and p.avg_px == 100
-    assert pf.cash == pytest.approx(1014 - 5)
+    assert float(pf.cash) == pytest.approx(1014 - 5)
     pf.mark("BTC", 90)
     assert pf.equity() == pytest.approx(1009 + 20)
 
@@ -27,9 +28,9 @@ def test_open_add_reduce_flip():
 def test_funding_sign():
     pf = Portfolio(cash=1000)
     pf.apply_fill(f(Side.BUY, 1, 100))
-    assert pf.apply_funding("BTC", 0.0001, 100) == pytest.approx(-0.01)     # long pays positive funding
+    assert pf.apply_funding("BTC", 0.0001, 100) == Decimal("-0.01")          # long pays positive funding (exact)
     pf.apply_fill(f(Side.SELL, 2, 100))
-    assert pf.apply_funding("BTC", 0.0001, 100) == pytest.approx(0.01)      # short receives it
+    assert pf.apply_funding("BTC", 0.0001, 100) == Decimal("0.01")           # short receives it
 
 
 def test_round_trip_through_dict():

@@ -54,13 +54,14 @@ def clear_halt(data_dir: str) -> None:
 
 def venue_equity(state: dict, marks: Dict[str, float]) -> float:
     """cash + unrealized PnL, from the venue's own numbers."""
-    eq = state.get("cash", 0.0)
+    eq = float(state.get("cash", 0.0))
     for sym, q in state.get("pos", {}).items():
+        q = float(q)
         if q:
             px = marks.get(sym)
             if px is None:
                 raise ValueError(f"no price for {sym}")
-            eq += q * (px - state.get("avg", {}).get(sym, px))
+            eq += q * (px - float(state.get("avg", {}).get(sym, px)))
     return eq
 
 

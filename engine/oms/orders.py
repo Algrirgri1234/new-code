@@ -1,16 +1,24 @@
-"""Order lifecycle rules and idempotency keys."""
+"""Order lifecycle rules and idempotency keys.
+
+INTENT -> VALIDATED -> SENT -> ACK -> PARTIAL_FILL -> FILLED / CANCELED / REJECTED / EXPIRED.
+Any other move is refused (e.g. FILLED -> CANCELED, or a fill quantity that goes down), because each of those
+would mean our books and the exchange's books disagree.
+"""
 from __future__ import annotations
 
 import hashlib
 
-from ..core.events import Order, OrderStatus
+from ..core.events import Order, OrderStatus as S
+from ..core.num import D
 
+_END = {S.FILLED, S.CANCELED, S.REJECTED, S.EXPIRED}
 ALLOWED = {
-    OrderStatus.NEW: {OrderStatus.NEW, OrderStatus.PARTIAL, OrderStatus.FILLED, OrderStatus.CANCELED, OrderStatus.REJECTED},
-    OrderStatus.PARTIAL: {OrderStatus.PARTIAL, OrderStatus.FILLED, OrderStatus.CANCELED},
-    OrderStatus.FILLED: set(),
-    OrderStatus.CANCELED: set(),
-    OrderStatus.REJECTED: set(),
+    S.INTENT: {S.VALIDATED, S.REJECTED},
+    S.VALIDATED: {S.SENT, S.REJECTED, S.CANCELED},
+    S.SENT: {S.SENT, S.ACK, S.PARTIAL_FILL} | _END,           # an IOC can fill or expire without an ack
+    S.ACK: {S.ACK, S.PARTIAL_FILL} | _END - {S.REJECTED},
+    S.PARTIAL_FILL: {S.PARTIAL_FILL} | _END - {S.REJECTED},
+    S.FILLED: set(), S.CANCELED: set(), S.REJECTED: set(), S.EXPIRED: set(),
 }
 
 
@@ -18,20 +26,24 @@ class TransitionError(ValueError):
     pass
 
 
-def check_transition(old: OrderStatus, new: OrderStatus) -> None:
+def check_transition(old: S, new: S) -> None:
     if new not in ALLOWED[old]:
         raise TransitionError(f"order can't go from {old.value} to {new.value}")
 
 
-def apply_update(order: Order, status: OrderStatus, filled_qty: float, avg_px: float, t: int,
-                 reason: str = "") -> Order:
-    """Move an order to its new state; refuses illegal moves (e.g. FILLED -> CANCELED) and shrinking fills."""
+def apply_update(order: Order, status: S, filled_qty, avg_px, t: int, reason: str = "") -> Order:
+    """Move an order to its new state; refuses illegal moves and fill quantities that shrink or overshoot."""
+    fq, ap = D(filled_qty), D(avg_px)
     check_transition(order.status, status)
-    if filled_qty + 1e-12 < order.filled_qty:
-        raise TransitionError(f"filled quantity can't go down ({order.filled_qty} -> {filled_qty})")
-    if filled_qty > order.qty * (1 + 1e-9):
-        raise TransitionError(f"filled {filled_qty} more than ordered {order.qty}")
-    order.status, order.filled_qty, order.avg_px, order.updated_t = status, filled_qty, avg_px, t
+    if fq < order.filled_qty:
+        raise TransitionError(f"filled quantity can't go down ({order.filled_qty} -> {fq})")
+    if fq > order.qty:
+        raise TransitionError(f"filled {fq} more than ordered {order.qty}")
+    if status is S.FILLED and fq != order.qty:
+        raise TransitionError(f"FILLED with {fq} of {order.qty}")
+    if status is S.PARTIAL_FILL and not (0 < fq < order.qty):
+        raise TransitionError(f"PARTIAL_FILL with {fq} of {order.qty}")
+    order.status, order.filled_qty, order.avg_px, order.updated_t = status, fq, ap, t
     if reason:
         order.reject_reason = reason
     return order

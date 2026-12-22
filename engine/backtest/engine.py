@@ -71,6 +71,7 @@ def run_backtest(cfg: EngineCfg, bars: Dict[str, List[Bar]], instruments: Dict[s
             curve.append((T + step, sysm.mark_equity(T + step)))
             sysm.maybe_rebalance(T + step, wait_ms=0)
     pf = sysm.pf
-    m = metrics(curve, fees=pf.fees_total, funding=pf.funding_total, traded=pf.traded_notional, trades=fills[0])
+    m = metrics(curve, fees=float(pf.fees_total), funding=float(pf.funding_total), traded=float(pf.traded_notional),
+                trades=fills[0])
     return {"metrics": m, "curve": curve, "fills": fills[0], "system": sysm,
             "kill": sysm.risk.state.get("kill"), "bus_errors": sysm.bus.errors}

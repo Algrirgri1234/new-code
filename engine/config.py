@@ -74,6 +74,7 @@ class RiskCfg:
     max_asset_frac: float = 1.0                # max |notional| per asset / equity
     max_sector_frac: float = 1.5               # max |notional| per sector / equity
     max_gross: float = 2.5                     # max sum |notional| / equity
+    max_net: float = 1.5                       # max |longs - shorts| / equity
     max_corr_cluster: float = 1.5              # max correlated same-direction exposure / equity
     corr_threshold: float = 0.7
     corr_window: int = 120                     # bars
@@ -82,6 +83,13 @@ class RiskCfg:
     max_spread_bps: float = 15.0
     min_depth_mult: float = 3.0                # resting depth near the touch must be >= 3x the order notional
     stale_after_s: float = 120.0               # no market data for this long: no new risk
+    max_latency_ms: int = 3000                 # exchange time -> our receive time above this: no new risk
+    max_consecutive_losses: int = 5            # rolling loss window (watchdog): pause after this many losers
+    loss_window_trades: int = 20               # ... or when the win rate of the last N closed trades
+    min_win_rate: float = 0.25                 # ... falls below this
+    loss_pause_h: float = 6.0                  # how long that pause lasts
+    heartbeat_timeout_s: float = 90.0          # engine silent this long: watchdog cancels every open order
+    disconnect_cancel_s: float = 15.0          # market data down this long: the engine cancels its open orders
     rebalance_band: float = 0.40               # trade only if the target moved >40% of the current size
     min_trade_frac: float = 0.02               # and by at least 2% of equity
     resize_every_bars: int = 6                 # size changes (not entries/exits/flips) only once a day on 4h bars
@@ -102,6 +110,8 @@ class ExecCfg:
     twap_slices: int = 4
     twap_minutes: float = 8.0
     twap_above_frac: float = 0.5               # TWAP when the trade is more than 50% of equity
+    large_order_algo: str = "twap"             # twap | iceberg, for trades above twap_above_frac
+    iceberg_display_frac: float = 0.2          # Iceberg shows this share of the order at a time
 
 
 @dataclass
@@ -121,21 +131,148 @@ class EngineCfg:
     telegram_chat: str = ""
 
 
-def load() -> EngineCfg:
-    c = EngineCfg()
-    c.mode = env("ENGINE_MODE", c.mode)
-    c.equity = env("ENGINE_EQUITY", c.equity, float)
-    c.data_dir = env("ENGINE_DATA_DIR", c.data_dir)
-    c.markets = env("ENGINE_MARKETS", c.markets, list)
-    c.strategy.tf = env("ENGINE_TF", c.strategy.tf)
-    c.strategy.er_min = env("ENGINE_ER_MIN", c.strategy.er_min, float)
-    c.strategy.edge_beta = env("ENGINE_EDGE_BETA", c.strategy.edge_beta, float)
-    c.strategy.allow_short = env("ENGINE_ALLOW_SHORT", c.strategy.allow_short, bool)
-    c.risk.target_vol = env("ENGINE_TARGET_VOL", c.risk.target_vol, float)
-    c.risk.daily_dd_kill = env("ENGINE_DAILY_DD", c.risk.daily_dd_kill, float)
-    c.risk.max_dd_kill = env("ENGINE_MAX_DD", c.risk.max_dd_kill, float)
-    c.risk.max_gross = env("ENGINE_MAX_GROSS", c.risk.max_gross, float)
-    c.record_ticks = env("ENGINE_RECORD_TICKS", c.record_ticks, bool)
-    c.telegram_token = env("TELEGRAM_TOKEN", "")
-    c.telegram_chat = env("TELEGRAM_CHAT_ID", "")
+# ---------------------------------------------------------------- strict schema
+class ConfigError(ValueError):
+    """Settings that can't be trusted. The engine refuses to start rather than trade on a typo."""
+
+
+_SECTIONS = {"STRATEGY": "strategy", "RISK": "risk", "EXEC": "exec"}
+_ALIASES = {                      # short names kept from earlier versions
+    "ENGINE_TF": ("strategy", "tf"), "ENGINE_ER_MIN": ("strategy", "er_min"),
+    "ENGINE_EDGE_BETA": ("strategy", "edge_beta"), "ENGINE_ALLOW_SHORT": ("strategy", "allow_short"),
+    "ENGINE_TARGET_VOL": ("risk", "target_vol"), "ENGINE_DAILY_DD": ("risk", "daily_dd_kill"),
+    "ENGINE_MAX_DD": ("risk", "max_dd_kill"), "ENGINE_MAX_GROSS": ("risk", "max_gross"),
+}
+_NOT_FROM_ENV = {"strategy", "risk", "exec", "telegram_token", "telegram_chat"}
+
+# (section or "", field) -> (low, high) inclusive. Anything outside is refused.
+RANGES = {
+    ("", "equity"): (1.0, 1e9),
+    ("", "reconcile_every_s"): (5, 86_400), ("", "snapshot_every_s"): (5, 86_400),
+    ("", "tick_retention_days"): (1, 365),
+    ("strategy", "vol_halflife"): (2, 1000), ("strategy", "er_window"): (5, 1000),
+    ("strategy", "er_min"): (0.0, 1.0), ("strategy", "exit_er_frac"): (0.0, 1.0),
+    ("strategy", "min_agreement"): (0.0, 1.0), ("strategy", "vol_pct_window"): (20, 5000),
+    ("strategy", "high_vol_pct"): (0.5, 1.0), ("strategy", "horizon_bars"): (1, 1000),
+    ("strategy", "edge_beta"): (-1.0, 1.0), ("strategy", "min_edge_bps"): (0.0, 1000.0),
+    ("strategy", "warmup_bars"): (10, 10_000),
+    ("risk", "target_vol"): (0.01, 1.0), ("risk", "asset_vol_cap"): (0.01, 2.0),
+    ("risk", "kelly_fraction"): (0.05, 0.5), ("risk", "kelly_cap"): (0.0, 5.0),
+    ("risk", "max_asset_frac"): (0.0, 5.0), ("risk", "max_sector_frac"): (0.0, 10.0),
+    ("risk", "max_gross"): (0.0, 10.0), ("risk", "max_net"): (0.0, 10.0),
+    ("risk", "max_corr_cluster"): (0.0, 10.0), ("risk", "corr_threshold"): (0.0, 1.0),
+    ("risk", "corr_window"): (10, 5000),
+    ("risk", "daily_dd_kill"): (0.001, 0.2), ("risk", "max_dd_kill"): (0.01, 0.5),
+    ("risk", "max_spread_bps"): (0.1, 500.0), ("risk", "min_depth_mult"): (0.0, 100.0),
+    ("risk", "stale_after_s"): (1.0, 3600.0), ("risk", "max_latency_ms"): (50, 60_000),
+    ("risk", "rebalance_band"): (0.0, 1.0), ("risk", "min_trade_frac"): (0.0, 1.0),
+    ("risk", "resize_every_bars"): (1, 1000), ("risk", "max_orders_per_min"): (1, 1000),
+    ("risk", "day_start_hour_utc"): (0, 23), ("risk", "max_consecutive_losses"): (1, 100),
+    ("risk", "loss_window_trades"): (2, 1000), ("risk", "min_win_rate"): (0.0, 1.0),
+    ("risk", "loss_pause_h"): (0.0, 720.0), ("risk", "heartbeat_timeout_s"): (10.0, 3600.0),
+    ("risk", "disconnect_cancel_s"): (1.0, 3600.0),
+    ("exec", "maker_fee_bps"): (-5.0, 50.0), ("exec", "taker_fee_bps"): (0.0, 50.0),
+    ("exec", "slippage_bps"): (0.0, 200.0), ("exec", "impact_bps_per_depth"): (0.0, 500.0),
+    ("exec", "latency_ms"): (0, 60_000), ("exec", "passive_timeout_s"): (1.0, 3600.0),
+    ("exec", "passive_reprices"): (0, 20), ("exec", "max_cross_bps"): (0.5, 500.0),
+    ("exec", "twap_slices"): (1, 100), ("exec", "twap_minutes"): (0.1, 1440.0),
+    ("exec", "twap_above_frac"): (0.0, 10.0), ("exec", "iceberg_display_frac"): (0.01, 1.0),
+}
+
+
+def _cast(raw: str, current, name: str):
+    """Convert an environment string to the type of the current value, strictly."""
+    v = raw.strip()
+    if isinstance(current, bool):
+        low = v.lower()
+        if low in ("1", "true", "yes", "on"):
+            return True
+        if low in ("0", "false", "no", "off"):
+            return False
+        raise ConfigError(f"{name}={raw!r}: expected true/false")
+    if isinstance(current, int):
+        try:
+            return int(v)
+        except ValueError:
+            raise ConfigError(f"{name}={raw!r}: expected a whole number") from None
+    if isinstance(current, float):
+        try:
+            x = float(v)
+        except ValueError:
+            raise ConfigError(f"{name}={raw!r}: expected a number") from None
+        if x != x or x in (float("inf"), float("-inf")):
+            raise ConfigError(f"{name}={raw!r}: not a finite number")
+        return x
+    if isinstance(current, list):
+        items = [x.strip() for x in v.split(",") if x.strip()]
+        if current and isinstance(current[0], int):
+            try:
+                return [int(x) for x in items]
+            except ValueError:
+                raise ConfigError(f"{name}={raw!r}: expected whole numbers separated by commas") from None
+        return items
+    return v
+
+
+def validate(c: EngineCfg) -> EngineCfg:
+    """Every problem at once, so one restart fixes them all."""
+    errs = []
+    if c.mode != "paper":
+        errs.append(f"mode={c.mode!r}: only 'paper' exists (no live exchange adapter)")
+    bad = [m for m in c.markets if m not in MARKETS]
+    if bad or not c.markets:
+        errs.append(f"markets: unknown {bad}" if bad else "markets: empty")
+    from .core.events import TF_MS
+    if c.strategy.tf not in TF_MS:
+        errs.append(f"strategy.tf={c.strategy.tf!r}: one of {sorted(TF_MS)}")
+    lb = c.strategy.lookbacks
+    if not lb or any(x < 1 for x in lb) or lb != sorted(set(lb)):
+        errs.append(f"strategy.lookbacks={lb}: positive, increasing, no repeats")
+    if c.exec.large_order_algo not in ("twap", "iceberg"):
+        errs.append(f"exec.large_order_algo={c.exec.large_order_algo!r}: twap or iceberg")
+    for (sec, name), (lo, hi) in RANGES.items():
+        obj = getattr(c, sec) if sec else c
+        v = getattr(obj, name)
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            errs.append(f"{sec + '.' if sec else ''}{name}={v!r}: not a number")
+        elif not lo <= v <= hi:
+            errs.append(f"{sec + '.' if sec else ''}{name}={v}: must be between {lo} and {hi}")
+    if c.risk.max_dd_kill <= c.risk.daily_dd_kill:
+        errs.append("risk.max_dd_kill must be bigger than risk.daily_dd_kill")
+    if c.strategy.warmup_bars < max(lb or [0]) + 2:
+        errs.append("strategy.warmup_bars must cover the longest lookback")
+    if errs:
+        raise ConfigError("bad settings:\n  - " + "\n  - ".join(errs))
     return c
+
+
+def load(environ=None) -> EngineCfg:
+    """Read ENGINE_* settings strictly: unknown names, wrong types and values out of range all stop the engine.
+    Names: ENGINE_<FIELD> (e.g. ENGINE_EQUITY) or ENGINE_<SECTION>_<FIELD> (e.g. ENGINE_RISK_MAX_NET)."""
+    env_ = os.environ if environ is None else environ
+    c = EngineCfg()
+    errs = []
+    for key, raw in sorted(env_.items()):
+        if not key.startswith("ENGINE_") or raw is None or raw.strip() == "":
+            continue
+        try:
+            if key in _ALIASES:
+                sec, name = _ALIASES[key]
+                obj = getattr(c, sec)
+            else:
+                rest = key[len("ENGINE_"):].lower()
+                head = rest.split("_", 1)[0].upper()
+                if head in _SECTIONS and "_" in rest:
+                    obj, name = getattr(c, _SECTIONS[head]), rest.split("_", 1)[1]
+                else:
+                    obj, name = c, rest
+                if name in _NOT_FROM_ENV or not hasattr(obj, name) or name.startswith("_"):
+                    raise ConfigError(f"{key}: unknown setting (typo?)")
+            setattr(obj, name, _cast(raw, getattr(obj, name), key))
+        except ConfigError as e:
+            errs.append(str(e))
+    if errs:
+        raise ConfigError("bad settings:\n  - " + "\n  - ".join(errs))
+    c.telegram_token = env_.get("TELEGRAM_TOKEN", "") or ""
+    c.telegram_chat = env_.get("TELEGRAM_CHAT_ID", "") or ""
+    return validate(c)

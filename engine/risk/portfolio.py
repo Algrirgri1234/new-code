@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Callable, Dict, List, Optional
 
 from ..config import EngineCfg
@@ -18,7 +19,7 @@ log = logging.getLogger("engine.risk.portfolio")
 
 class PortfolioConstructor:
     def __init__(self, cfg: EngineCfg, bus: EventBus, pf: Portfolio, view: HistoryView,
-                 instruments: Dict[str, Instrument], pending_qty: Callable[[str], float],
+                 instruments: Dict[str, Instrument], pending_qty: Callable[[str], Decimal],
                  submit: Callable[[OrderIntent], None]):
         self.cfg, self.bus, self.pf, self.view, self.inst = cfg, bus, pf, view, instruments
         self.pending_qty = pending_qty          # signed quantity still working in open orders
@@ -98,8 +99,9 @@ class PortfolioConstructor:
             px = self.pf.marks.get(s)
             if not px or s not in self.inst:
                 continue
-            target_qty = w * eq / px
-            cur = self.pf.qty(s) + self.pending_qty(s)
+            target_qty = w * eq / px                               # estimate (float)
+            cur_exact = self.pf.qty(s) + self.pending_qty(s)       # ledger + working orders (exact)
+            cur = float(cur_exact)
             if abs(cur * px) < self.inst[s].min_notional / 2:
                 cur = 0.0                                          # dust is not a position
             delta = target_qty - cur
@@ -114,16 +116,22 @@ class PortfolioConstructor:
                 if r.resize_every_bars > 1 and (t // TF_MS[self.cfg.strategy.tf]) % r.resize_every_bars:
                     continue                                       # resizing waits for the daily slot
             if close_all:
-                delta = -self.pf.qty(s) - self.pending_qty(s)
-            if delta == 0:
+                qty = abs(cur_exact)                               # exact: closes to zero, no dust
+                side = Side.of(-cur_exact)
+            else:
+                qty = self.inst[s].round_qty(abs(delta))
+                side = Side.of(delta)
+            if qty == 0:
                 continue
             reduce_only = abs(target_qty) < abs(cur) and not flip
-            algo = "twap" if trade_notional > ex.twap_above_frac * eq else "passive"
+            algo = ex.large_order_algo if trade_notional > ex.twap_above_frac * eq else "passive"
             sig = self.signals.get(s)
-            intent = OrderIntent(intent_id=f"{t}-{s}", symbol=s, side=Side.of(delta), qty=abs(delta),
+            intent = OrderIntent(intent_id=f"{t}-{s}", symbol=s, side=side, qty=qty,
                                  order_type=OrderType.LIMIT, post_only=True, reduce_only=reduce_only,
                                  algo=algo, urgency=0.6 if (close_all or flip) else 0.2,
-                                 reason=(sig.reason if sig else "") + f" | target {w:+.2f}x equity", t=t)
+                                 reason=(sig.reason if sig else "") + f" | target {w:+.2f}x equity", t=t,
+                                 expected_edge_bps=sig.expected_edge if sig else 0.0,
+                                 max_slippage_bps=getattr(sig, "max_slippage_bps", 0.0) if sig else 0.0)
             intents.append(intent)
             self.submit(intent)
         return intents

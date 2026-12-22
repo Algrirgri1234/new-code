@@ -77,4 +77,4 @@ def test_pure_noise_has_no_edge_and_fills_are_honest():
             continue
         f = rec["e"]
         i = bisect.bisect_right(ts[f["symbol"]], f["t"]) - 1
-        assert abs(f["px"] / data[f["symbol"]][i].o - 1) < 0.002
+        assert abs(float(f["px"]) / data[f["symbol"]][i].o - 1) < 0.002

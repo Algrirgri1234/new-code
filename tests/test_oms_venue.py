@@ -27,16 +27,22 @@ def tick(s, clock, ms, mid=None, **kw):
 
 def test_state_machine_rules():
     o = Order("a.1", "a", "BTC", Side.BUY, 1.0, OrderType.LIMIT)
-    apply_update(o, OrderStatus.PARTIAL, 0.4, 100, 1)
+    assert o.status is OrderStatus.VALIDATED
+    with pytest.raises(TransitionError):
+        apply_update(o, OrderStatus.ACK, 0, 0, 1)                    # must be SENT before the venue can ack it
+    apply_update(o, OrderStatus.SENT, 0, 0, 1)
+    apply_update(o, OrderStatus.PARTIAL_FILL, 0.4, 100, 1)
     apply_update(o, OrderStatus.FILLED, 1.0, 100, 2)
     with pytest.raises(TransitionError):
-        apply_update(o, OrderStatus.CANCELED, 1.0, 100, 3)
-    o2 = Order("b.1", "b", "BTC", Side.BUY, 1.0, OrderType.LIMIT)
-    apply_update(o2, OrderStatus.PARTIAL, 0.5, 100, 1)
+        apply_update(o, OrderStatus.EXPIRED, 1.0, 100, 3)
+    o2 = Order("b.1", "b", "BTC", Side.BUY, 1.0, OrderType.LIMIT, status=OrderStatus.ACK)
     with pytest.raises(TransitionError):
-        apply_update(o2, OrderStatus.PARTIAL, 0.3, 100, 2)      # fills never go down
+        apply_update(o2, OrderStatus.FILLED, 0.5, 100, 1)            # FILLED means all of it
+    apply_update(o2, OrderStatus.PARTIAL_FILL, 0.5, 100, 1)
     with pytest.raises(TransitionError):
-        apply_update(o2, OrderStatus.PARTIAL, 1.5, 100, 2)      # never more than ordered
+        apply_update(o2, OrderStatus.PARTIAL_FILL, 0.3, 100, 2)      # fills never go down
+    with pytest.raises(TransitionError):
+        apply_update(o2, OrderStatus.PARTIAL_FILL, 1.5, 100, 2)      # never more than ordered
     assert client_id("t-BTC", 3) == "t-BTC.3"
 
 
@@ -49,7 +55,7 @@ def test_idempotent_intents_and_orders():
     o = next(iter(s.oms.orders.values()))
     s.venue.submit(o)                                       # same client id again at the venue: ignored
     tick(s, clock, 1000, 100.0)
-    assert s.pf.qty("BTC") == pytest.approx(1.0)
+    assert float(s.pf.qty("BTC")) == pytest.approx(1.0)
 
 
 def test_taker_fill_has_fee_slippage_and_latency():
@@ -61,8 +67,8 @@ def test_taker_fill_has_fee_slippage_and_latency():
     ask = 100.0 * (1 + 1e-4)
     px = ask * (1 + 2e-4)
     p = s.pf.positions["BTC"]
-    assert p.qty == 1 and p.avg_px == pytest.approx(px)
-    assert s.pf.fees_total == pytest.approx(px * 4.5e-4)
+    assert p.qty == 1 and float(p.avg_px) == pytest.approx(px)
+    assert float(s.pf.fees_total) == pytest.approx(px * 4.5e-4)
 
 
 def test_ioc_never_pays_past_its_limit():
@@ -70,7 +76,7 @@ def test_ioc_never_pays_past_its_limit():
     s.oms.submit(OrderIntent("i1", "BTC", Side.BUY, 1.0, algo="market", urgency=1.0), 1.0)
     tick(s, clock, 1000, 100.0)
     o = next(iter(s.oms.orders.values()))
-    assert o.status is OrderStatus.CANCELED and s.pf.qty("BTC") == 0
+    assert o.status is OrderStatus.EXPIRED and s.pf.qty("BTC") == 0
     assert not s.oms.algos["i1"]["active"]
 
 
@@ -79,7 +85,7 @@ def test_passive_rests_then_reprices_then_crosses():
     s.oms.submit(OrderIntent("i1", "BTC", Side.BUY, 1.0, algo="passive"), 1.0)
     tick(s, clock, 200, 100.0)
     first = s.oms.orders["i1.1"]
-    assert first.post_only and first.status is OrderStatus.NEW
+    assert first.post_only and first.status is OrderStatus.ACK
     tick(s, clock, 61_000, 100.5)                           # market moved up, timeout -> cancel + reprice
     assert first.status is OrderStatus.CANCELED and "i1.2" in s.oms.orders
     tick(s, clock, 200, 100.5)
@@ -87,20 +93,20 @@ def test_passive_rests_then_reprices_then_crosses():
     tick(s, clock, 200, 101.0)
     last = s.oms.orders[max(s.oms.orders)]
     assert last.order_type is OrderType.MARKET and last.status is OrderStatus.FILLED
-    assert s.pf.qty("BTC") == pytest.approx(1.0)
+    assert float(s.pf.qty("BTC")) == pytest.approx(1.0)
 
 
 def test_resting_order_fills_as_maker_on_trade_through():
     s, clock = build(maker_fee_bps=1.5, latency_ms=100)
     s.oms.submit(OrderIntent("i1", "BTC", Side.BUY, 1.0, algo="passive"), 1.0)
     tick(s, clock, 200, 100.0)
-    bid = s.oms.orders["i1.1"].limit_px
+    bid = float(s.oms.orders["i1.1"].limit_px)
     tick(s, clock, 1000, bid)                               # ask touches our bid: not through yet
     assert s.pf.qty("BTC") == 0
     tick(s, clock, 1000, bid * 0.998)                       # trades through
-    assert s.pf.qty("BTC") == pytest.approx(1.0)
-    assert s.pf.positions["BTC"].avg_px == pytest.approx(bid)
-    assert s.pf.fees_total == pytest.approx(bid * 1.5e-4)
+    assert float(s.pf.qty("BTC")) == pytest.approx(1.0)
+    assert float(s.pf.positions["BTC"].avg_px) == pytest.approx(bid)
+    assert float(s.pf.fees_total) == pytest.approx(bid * 1.5e-4)
 
 
 def test_post_only_that_would_cross_is_rejected_and_repriced():
@@ -118,7 +124,7 @@ def test_twap_splits_the_order():
         tick(s, clock, 20_000, 100.0)
     qtys = [o.qty for o in s.oms.orders.values()]
     assert max(qtys) <= 1.0 + 1e-9
-    assert s.pf.qty("BTC") == pytest.approx(4.0)
+    assert float(s.pf.qty("BTC")) == pytest.approx(4.0)
 
 
 def test_each_fill_is_applied_once():

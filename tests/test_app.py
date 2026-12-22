@@ -98,8 +98,8 @@ def test_paper_engine_runs_and_recovers(engine_cfg, monkeypatch):
     del eng                                             # crash
     eng2 = app.PaperEngine(engine_cfg)
     eng2.recover()
-    assert {s: p.qty for s, p in eng2.sys.pf.positions.items()} == pytest.approx(pos_before)
-    assert eng2.sys.venue.positions() == pytest.approx({s: q for s, q in pos_before.items() if q})
+    assert {s: p.qty for s, p in eng2.sys.pf.positions.items()} == pos_before          # exact, to the last digit
+    assert eng2.sys.venue.positions() == {s: q for s, q in pos_before.items() if q}
     eng2.warm_up()
     rep = eng2.sys.oms.reconcile()
     assert rep["positions"] == {}                       # engine and venue agree after the restart

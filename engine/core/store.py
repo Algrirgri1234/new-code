@@ -11,6 +11,8 @@ import os
 import threading
 from typing import Callable, Iterator, Optional
 
+from .num import json_default
+
 
 class Journal:
     def __init__(self, path: str, fsync: bool = True):
@@ -29,7 +31,7 @@ class Journal:
     def append(self, kind: str, data: dict, t: int) -> int:
         with self._lock:
             self._seq += 1
-            line = json.dumps({"seq": self._seq, "t": t, "kind": kind, "data": data}, separators=(",", ":"))
+            line = json.dumps({"seq": self._seq, "t": t, "kind": kind, "data": data}, separators=(",", ":"), default=json_default)
             with open(self.path, "a") as f:
                 f.write(line + "\n")
                 f.flush()
@@ -59,7 +61,7 @@ class Journal:
             tmp = self.path + ".tmp"
             with open(tmp, "w") as f:
                 for rec in keep:
-                    f.write(json.dumps(rec, separators=(",", ":")) + "\n")
+                    f.write(json.dumps(rec, separators=(",", ":"), default=json_default) + "\n")
                 f.flush()
                 os.fsync(f.fileno())
             os.replace(tmp, self.path)
@@ -68,7 +70,7 @@ class Journal:
 def atomic_write_json(path: str, obj) -> None:
     tmp = path + ".tmp"
     with open(tmp, "w") as f:
-        json.dump(obj, f)
+        json.dump(obj, f, default=json_default)
         f.flush()
         os.fsync(f.fileno())
     os.replace(tmp, path)

@@ -1,3 +1,4 @@
+from decimal import Decimal
 import copy
 import json
 
@@ -39,8 +40,8 @@ def test_state_rebuilt_after_crash(tmp_path):
     del s                                                       # "power cut": all objects gone
     st = StateStore(str(tmp_path / "state")).load(apply_record, initial=empty_state(10_000))
     pf = Portfolio.from_dict(st["portfolio"])
-    assert pf.positions["BTC"].qty == pytest.approx(before["positions"]["BTC"]["qty"])
-    assert pf.cash == pytest.approx(before["cash"])
+    assert pf.positions["BTC"].qty == Decimal(before["positions"]["BTC"]["qty"])   # exact after the crash
+    assert pf.cash == Decimal(before["cash"])
     assert len(st["fills"]) == 3
 
 
@@ -53,7 +54,7 @@ def test_torn_last_line_and_snapshot(tmp_path):
     store2 = StateStore(str(tmp_path / "state"))
     store2.snapshot(json.loads(json.dumps(st)), T0)
     st2 = StateStore(str(tmp_path / "state")).load(apply_record, initial=empty_state(10_000))
-    assert st2["portfolio"]["positions"]["BTC"]["qty"] == pytest.approx(st["portfolio"]["positions"]["BTC"]["qty"])
+    assert Decimal(st2["portfolio"]["positions"]["BTC"]["qty"]) == Decimal(st["portfolio"]["positions"]["BTC"]["qty"])
 
 
 def test_replayed_fill_not_double_counted(tmp_path):

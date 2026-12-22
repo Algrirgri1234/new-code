@@ -12,7 +12,7 @@ from typing import Callable, Deque, Dict, Optional
 
 from ..config import EngineCfg
 from ..core.bus import EventBus
-from ..core.events import Alert, Book, EquityMark, Flatten, OrderIntent, RiskDecision
+from ..core.events import Alert, Book, DataGap, EquityMark, Flatten, OrderIntent, RiskDecision
 from ..core.instruments import Instrument, SizeError
 from ..core.portfolio import Portfolio
 from ..signals.features import correlation, log_returns
@@ -20,6 +20,18 @@ from ..signals.history import HistoryView
 
 log = logging.getLogger("engine.risk")
 DAY = 86_400_000
+
+
+def walk_book(levels, qty: float):
+    """Average price for taking `qty` from these levels [(px, size)] best first, or None if they can't fill it."""
+    left, cost = qty, 0.0
+    for px, sz in levels:
+        take = min(left, sz)
+        cost += take * px
+        left -= take
+        if left <= 1e-12:
+            return cost / qty
+    return None
 
 
 class RiskEngine:
@@ -33,13 +45,21 @@ class RiskEngine:
         self.last_data: Dict[str, int] = {}
         self.sent: Deque[int] = deque()
         self.state = {"day": None, "day_start_equity": None, "peak": None, "kill": None, "kill_until": 0}
+        self.open_gaps: Dict[str, int] = {}        # symbol -> start of a data gap that couldn't be filled
         bus.subscribe(Book, self.on_book)
         bus.subscribe(EquityMark, self.on_equity)
+        bus.subscribe(DataGap, self.on_gap)
 
     # ------------------------------------------------------------ market data
     def on_book(self, b: Book) -> None:
         self.books[b.symbol] = b
         self.last_data[b.symbol] = b.t
+
+    def on_gap(self, g: DataGap) -> None:
+        if g.filled:
+            self.open_gaps.pop(g.symbol, None)
+        else:
+            self.open_gaps[g.symbol] = g.start
 
     def touch(self, symbol: str, t: int) -> None:
         """Any fresh data for the symbol (bars count too)."""
@@ -81,22 +101,25 @@ class RiskEngine:
 
     # ------------------------------------------------------------ pre-trade checks
     def check(self, intent: OrderIntent) -> RiskDecision:
+        """Veto, shrink or pass. Limits are computed on float estimates; the size that leaves is rounded down to
+        the exchange's lot as an exact Decimal, so a cap can only ever make the order smaller."""
         r = self.cfg.risk
         now = self.now()
         reasons = []
-        qty = intent.qty
+        qty = float(intent.qty)
         sym = intent.symbol
         inst = self.inst.get(sym)
         px = self.pf.marks.get(sym)
         book = self.books.get(sym)
         eq = self.pf.equity()
-        dec = lambda ok, q=0.0: RiskDecision(intent.intent_id, sym, ok, q, reasons, now)
+        dec = lambda ok, q=0: RiskDecision(intent.intent_id, sym, ok, q, reasons, now)
 
         if inst is None or not px:
             reasons.append("no instrument or price")
             return dec(False)
-        cur = self.pf.qty(sym)
-        reduces = cur != 0 and (cur > 0) != (intent.side.sign > 0) and qty <= abs(cur) + 1e-12
+        cur_d = self.pf.qty(sym)
+        cur = float(cur_d)
+        reduces = cur_d != 0 and (cur_d > 0) != (intent.side.sign > 0) and intent.qty <= abs(cur_d)
         if intent.reduce_only and not reduces:
             reasons.append("reduce-only order would increase the position")
             return dec(False)
@@ -107,12 +130,19 @@ class RiskEngine:
         if age > r.stale_after_s and not reduces:
             reasons.append(f"market data stale ({age:.0f}s old)")
             return dec(False)
+        if sym in self.open_gaps and not reduces:
+            reasons.append("gap in market data that couldn't be filled")
+            return dec(False)
         while self.sent and now - self.sent[0] > 60_000:
             self.sent.popleft()
         if len(self.sent) >= r.max_orders_per_min and not reduces:
             reasons.append("order rate limit")
             return dec(False)
         if book is not None:
+            lag = book.rt - book.t
+            if lag > r.max_latency_ms and not reduces:
+                reasons.append(f"feed latency {lag}ms > {r.max_latency_ms}ms")
+                return dec(False)
             if book.spread_bps > r.max_spread_bps and not reduces:
                 reasons.append(f"spread {book.spread_bps:.1f}bps > {r.max_spread_bps}")
                 return dec(False)
@@ -120,6 +150,16 @@ class RiskEngine:
             if depth and depth < r.min_depth_mult * qty * px and not reduces:
                 reasons.append(f"thin book: {depth:,.0f}$ resting < {r.min_depth_mult}x order {qty * px:,.0f}$")
                 return dec(False)
+            levels = book.asks if intent.side.sign > 0 else book.bids
+            if len(levels) >= 2 and not reduces:             # a real multi-level book: price the worst case
+                avg = walk_book(levels[:5], qty)
+                if avg is None:
+                    reasons.append(f"top {min(5, len(levels))} levels can't absorb {qty:.6g}")
+                    return dec(False)
+                slip = (avg - book.mid) / book.mid * 1e4 * intent.side.sign
+                if intent.expected_edge_bps > 0 and slip > intent.expected_edge_bps:
+                    reasons.append(f"crossing now costs {slip:.1f}bps > expected edge {intent.expected_edge_bps:.1f}bps")
+                    return dec(False)
             px = book.ask if intent.side.sign > 0 else book.bid
 
         if not reduces and eq > 0:
@@ -145,7 +185,13 @@ class RiskEngine:
             if qty * px > room + 1e-9:
                 reasons.append(f"gross cap {r.max_gross:.1f}x")
                 qty = max(0.0, room / px)
-            # 4) correlated, same-direction exposure
+            # 4) net (long minus short)
+            net = self.pf.net_exposure()
+            room = r.max_net * eq - net * sign
+            if qty * px > room + 1e-9:
+                reasons.append(f"net exposure cap {r.max_net:.1f}x")
+                qty = max(0.0, room / px)
+            # 5) correlated, same-direction exposure
             clus = self._cluster_exposure(sym, sign)
             room = r.max_corr_cluster * eq - clus
             if qty * px > room + 1e-9:
@@ -153,14 +199,16 @@ class RiskEngine:
                 qty = max(0.0, room / px)
 
         try:
-            qty = inst.check(qty, px)
+            out = intent.qty if reduces else inst.check(qty, px)
+            if not reduces:
+                out = min(out, inst.round_qty(intent.qty))
         except SizeError as e:
             reasons.append(str(e))
             return dec(False)
         self.sent.append(now)
         if not reasons:
             reasons.append("ok")
-        return dec(True, qty)
+        return dec(True, out)
 
     def _cluster_exposure(self, sym: str, sign: int) -> float:
         """Exposure in the same direction in assets correlated above the threshold (including this one)."""

@@ -18,6 +18,7 @@ from . import config as config_mod
 from .config import MARKETS, EngineCfg
 from .core.clock import LiveClock
 from .core.events import TF_MS, Alert, Bar, DataGap, Flatten, Timer
+from .core.num import json_default
 from .core.portfolio import Portfolio
 from .core.store import StateStore
 from .data.feed import BarAssembler
@@ -76,9 +77,9 @@ class PaperEngine:
         state = self.store.load(apply_record, initial=empty_state(self.cfg.equity))
         pf = Portfolio.from_dict(state["portfolio"])
         self.sys.pf.__dict__.update(pf.__dict__)
-        self.sys.oms.load(state["orders"], state["algos"], set(state["fills"]))
+        self.sys.oms.load(state["orders"], state["algos"], set(state["fills"]), state.get("safe_mode", ""))
         self.sys.risk.state.update(state["risk"])
-        n_open = sum(1 for o in state["orders"].values() if o.get("status") in ("NEW", "PARTIAL"))
+        n_open = len(state["orders"])
         log.info("recovered: equity %.2f, %d positions, %d open orders", self.sys.pf.equity(),
                  sum(1 for p in pf.positions.values() if p.qty), n_open)
 
@@ -87,7 +88,8 @@ class PaperEngine:
         state = {"portfolio": pf.to_dict(), "orders": {c: o.to_dict() for c, o in self.sys.oms.orders.items()},
                  "algos": self.sys.oms.algos, "fills": list(self.sys.oms.seen_fills),
                  "risk": dict(self.sys.risk.state), "last_bar_t": self.sys.portfolio.last_t}
-        self.store.snapshot(trim(json.loads(json.dumps(state))), self.clock.now())
+        state["safe_mode"] = self.sys.oms.safe_mode
+        self.store.snapshot(trim(json.loads(json.dumps(state, default=json_default))), self.clock.now())
 
     # ------------------------------------------------------------ data
     def _backfill(self, sym: str, tf: str, start: int, end: int):

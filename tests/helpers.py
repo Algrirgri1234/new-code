@@ -39,5 +39,6 @@ def inst(symbol="BTC", sector="crypto-major", lot=0.0001, min_notional=10.0):
 
 
 def book(symbol, t, mid, spread_bps=2.0, depth=1e9):
+    mid = float(mid)
     h = mid * spread_bps / 2 / 1e4
     return Book(symbol, t, mid - h, mid + h, 1.0, 1.0, depth, depth)

@@ -146,7 +146,14 @@ def _now() -> int:
 
 
 def main() -> None:
-    cfg = config_mod.load()
+    try:
+        cfg = config_mod.load()
+    except config_mod.ConfigError as e:
+        # The recorder never trades, so a bad trading setting must not stop data collection.
+        # It falls back to defaults (plus the Telegram settings) and says so in the log.
+        cfg = config_mod.EngineCfg()
+        cfg.telegram_token, cfg.telegram_chat = os.getenv("TELEGRAM_TOKEN", ""), os.getenv("TELEGRAM_CHAT_ID", "")
+        print(f"collector: ignoring trading settings: {e}", flush=True)
     setup_logging(cfg.data_dir, "collector.log")
     while True:
         try:

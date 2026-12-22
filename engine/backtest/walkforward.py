@@ -117,7 +117,7 @@ def walk_forward(cfg: EngineCfg, bars: Dict[str, List[Bar]], instruments: Dict[s
             eq = seg[-1][1]
         fees += m["fees"]
         funding_paid += m["funding"]
-        traded += r["system"].pf.traded_notional if "system" in r else 0.0
+        traded += float(r["system"].pf.traded_notional) if "system" in r else 0.0
         trades += m["trades"]
         row = dict(train=(tr0, ts), test=(ts, te), beta=beta, params=best, train_sharpe=best_score, metrics=m)
         rows.append(row)

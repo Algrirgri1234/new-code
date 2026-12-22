@@ -89,14 +89,14 @@ def test_wide_spread_and_thin_book_rejected():
 def test_asset_sector_gross_caps_shrink_orders():
     s, _ = build(max_asset_frac=0.5, max_sector_frac=10, max_gross=10, max_corr_cluster=10)
     d = s.risk.check(intent(qty=100))                      # 10k$ wanted, cap 5k$
-    assert d.approved and d.qty == pytest.approx(50, rel=1e-3)
+    assert d.approved and float(d.qty) == pytest.approx(50, rel=1e-3)
     s2, _ = build(max_asset_frac=10, max_sector_frac=0.6, max_gross=10, max_corr_cluster=10)
     give_position(s2, "ETH", 80, 50.0)                     # 4k$ already in the sector
     d = s2.risk.check(intent(qty=100))
-    assert d.approved and d.qty == pytest.approx(20, rel=1e-2)    # 6k$ cap - 4k$ = 2k$
+    assert d.approved and float(d.qty) == pytest.approx(20, rel=1e-2)    # 6k$ cap - 4k$ = 2k$
     s3, _ = build(max_asset_frac=10, max_sector_frac=10, max_gross=0.3, max_corr_cluster=10)
     d = s3.risk.check(intent(qty=100))
-    assert d.approved and d.qty == pytest.approx(30, rel=1e-2)
+    assert d.approved and float(d.qty) == pytest.approx(30, rel=1e-2)
 
 
 def test_correlated_stacking_is_limited():

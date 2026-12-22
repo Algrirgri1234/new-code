@@ -1,7 +1,7 @@
 """Instrument specs and exact price/size rounding.
 
 Sizes are always rounded DOWN (never more risk than approved). Prices round toward the passive side unless
-the caller asks otherwise. Decimal arithmetic avoids float artefacts such as 0.1 + 0.2.
+the caller asks otherwise. Everything returned here is a Decimal: these are the numbers the exchange sees.
 """
 from __future__ import annotations
 
@@ -9,34 +9,32 @@ from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_EVEN, Decimal
 from typing import Optional
 
+from .num import D
+
 
 class SizeError(ValueError):
     """The order can't be sent: too small after rounding, or below the venue minimum."""
 
 
-def _d(x) -> Decimal:
-    return Decimal(repr(x)) if isinstance(x, float) else Decimal(x)
-
-
-def round_to_step(value: float, step: float, mode: str = "nearest") -> float:
+def round_to_step(value, step, mode: str = "nearest") -> Decimal:
     """Round to a multiple of `step`. mode: nearest | down | up (down/up are toward -inf/+inf)."""
-    if step <= 0:
+    v, s = D(value), D(step)
+    if s <= 0:
         raise ValueError("step must be positive")
-    v, s = _d(value), _d(step)
     rounding = {"nearest": ROUND_HALF_EVEN, "down": ROUND_FLOOR, "up": ROUND_CEILING}[mode]
-    return float((v / s).quantize(Decimal(1), rounding=rounding) * s)
+    return ((v / s).quantize(Decimal(1), rounding=rounding) * s).normalize() + 0  # +0 turns -0 into 0
 
 
-def sig_round(value: float, sig: int, mode: str = "nearest") -> float:
+def sig_round(value, sig: int, mode: str = "nearest") -> Decimal:
     """Round to `sig` significant figures."""
-    if value == 0:
-        return 0.0
-    v = _d(abs(value))
-    exp = v.adjusted() - sig + 1
-    q = Decimal(1).scaleb(exp)
+    v = D(value)
+    if v == 0:
+        return Decimal(0)
+    a = abs(v)
+    q = Decimal(1).scaleb(a.adjusted() - sig + 1)
     rounding = {"nearest": ROUND_HALF_EVEN, "down": ROUND_DOWN, "up": ROUND_CEILING}[mode]
-    r = float(v.quantize(q, rounding=rounding))
-    return r if value > 0 else -r
+    r = a.quantize(q, rounding=rounding)
+    return r if v > 0 else -r
 
 
 @dataclass
@@ -51,16 +49,19 @@ class Instrument:
     venue_rule: str = ""             # "hyperliquid": 5 significant figures, max (6 - szDecimals) decimals
     sz_decimals: Optional[int] = None
 
-    def round_qty(self, qty: float) -> float:
-        """Round an absolute quantity down to the lot size."""
-        q = abs(qty)
-        if self.sz_decimals is not None:
-            step = 10.0 ** -self.sz_decimals
-        else:
-            step = self.lot_size
-        return round_to_step(q + step * 1e-6, step, "down")      # 0.09999999999 is 0.1, not 0.09
+    def lot(self) -> Decimal:
+        return Decimal(1).scaleb(-self.sz_decimals) if self.sz_decimals is not None else D(self.lot_size)
 
-    def round_price(self, px: float, side: Optional[str] = None, passive: bool = True) -> float:
+    def round_qty(self, qty) -> Decimal:
+        """Round an absolute quantity down to the lot size. A float input that is a hair under a lot
+        (0.09999999999 from a float computation) counts as the lot: that's float noise, not intent."""
+        step = self.lot()
+        q = abs(D(qty))
+        if isinstance(qty, float):
+            q += step * Decimal("1e-6")
+        return round_to_step(q, step, "down")
+
+    def round_price(self, px, side: Optional[str] = None, passive: bool = True) -> Decimal:
         """Round a price to what the venue accepts.
 
         passive=True rounds away from the market (buy down, sell up) so a limit never crosses by accident.
@@ -76,28 +77,29 @@ class Instrument:
             return hyperliquid_price(px, self.sz_decimals or 0, mode)
         if self.tick_size > 0:
             return round_to_step(px, self.tick_size, mode)
-        return px
+        return D(px)
 
-    def check(self, qty: float, px: float) -> float:
+    def check(self, qty, px) -> Decimal:
         """Return the sendable quantity or raise SizeError."""
         q = self.round_qty(qty)
         if q <= 0:
-            raise SizeError(f"{self.symbol}: size {qty} rounds to 0 (lot {self.lot_size})")
-        if self.min_qty and q < self.min_qty:
+            raise SizeError(f"{self.symbol}: size {qty} rounds to 0 (lot {self.lot()})")
+        if self.min_qty and q < D(self.min_qty):
             raise SizeError(f"{self.symbol}: size {q} below minimum {self.min_qty}")
-        if self.min_notional and q * px < self.min_notional:
-            raise SizeError(f"{self.symbol}: notional {q * px:.2f} below minimum {self.min_notional}")
+        if self.min_notional and q * D(px) < D(self.min_notional):
+            raise SizeError(f"{self.symbol}: notional {q * D(px):.2f} below minimum {self.min_notional}")
         return q
 
 
-def hyperliquid_price(px: float, sz_decimals: int, mode: str = "nearest") -> float:
+def hyperliquid_price(px, sz_decimals: int, mode: str = "nearest") -> Decimal:
     """Hyperliquid perps: at most 5 significant figures and at most (6 - szDecimals) decimals.
     Integer prices are always allowed."""
-    if px <= 0:
+    p0 = D(px)
+    if p0 <= 0:
         raise ValueError("price must be positive")
     max_dec = max(0, 6 - sz_decimals)
-    if float(px).is_integer() and abs(px) >= 1e4:
-        return float(px)
+    if p0 == p0.to_integral_value() and p0 >= 10_000:
+        return p0.quantize(Decimal(1))
     sig_mode = {"nearest": "nearest", "down": "down", "up": "up"}[mode]
-    p = sig_round(px, 5, sig_mode)
-    return round_to_step(p, 10.0 ** -max_dec, mode)
+    p = sig_round(p0, 5, sig_mode)
+    return round_to_step(p, Decimal(1).scaleb(-max_dec), mode)

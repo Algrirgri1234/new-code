@@ -11,7 +11,7 @@ from typing import Dict, Iterable, List, Optional
 
 import requests
 
-from ..core.events import TF_MS, Bar, Book
+from ..core.events import Bar, Book, TF_MS, Trade
 from ..core.instruments import Instrument
 
 log = logging.getLogger("engine.data.hl")
@@ -19,7 +19,8 @@ INFO_URL = "https://api.hyperliquid.xyz/info"
 WS_URL = "wss://api.hyperliquid.xyz/ws"
 
 
-def book_from_levels(symbol: str, t: int, levels, depth_bps: float = 10.0, source: str = "hyperliquid") -> Optional[Book]:
+def book_from_levels(symbol: str, t: int, levels, depth_bps: float = 10.0, source: str = "hyperliquid",
+                     rt: int = 0, keep: int = 5) -> Optional[Book]:
     """levels = [bids, asks], each a list of {"px": str, "sz": str} best first."""
     try:
         bids, asks = levels[0], levels[1]
@@ -30,7 +31,9 @@ def book_from_levels(symbol: str, t: int, levels, depth_bps: float = 10.0, sourc
         lo, hi = mid * (1 - depth_bps / 1e4), mid * (1 + depth_bps / 1e4)
         bdep = sum(float(x["px"]) * float(x["sz"]) for x in bids if float(x["px"]) >= lo)
         adep = sum(float(x["px"]) * float(x["sz"]) for x in asks if float(x["px"]) <= hi)
-        return Book(symbol, t, bid, ask, float(bids[0]["sz"]), float(asks[0]["sz"]), bdep, adep, depth_bps, source)
+        return Book(symbol, t, bid, ask, float(bids[0]["sz"]), float(asks[0]["sz"]), bdep, adep, depth_bps, source,
+                    rt=rt or t, bids=[(float(x["px"]), float(x["sz"])) for x in bids[:keep]],
+                    asks=[(float(x["px"]), float(x["sz"])) for x in asks[:keep]])
     except (KeyError, IndexError, TypeError, ValueError):
         return None
 
@@ -142,6 +145,7 @@ class HyperliquidWS:
         self._thread: Optional[threading.Thread] = None
         self._ws = None
         self.last_msg_ms = 0
+        self.opened_ms = 0
         self.reconnects = 0
 
     def start(self):
@@ -177,6 +181,7 @@ class HyperliquidWS:
 
             def on_open(ws):
                 opened.set()
+                self.opened_ms = int(time.time() * 1000)
                 for sub in self._subscriptions():
                     ws.send(json.dumps({"method": "subscribe", "subscription": sub}))
                 self.out.put(("status", "connected"))
@@ -201,8 +206,8 @@ class HyperliquidWS:
             self.out.put(("status", "disconnected"))
             if self._stop.is_set():
                 break
-            if opened.is_set():
-                backoff = 1.0
+            if opened.is_set() and time.time() * 1000 - self.opened_ms > 60_000:
+                backoff = 1.0                  # only a connection that held for a minute resets the backoff
             self.reconnects += 1
             wait = min(60.0, backoff) * (0.8 + 0.4 * random.random())
             log.info("websocket reconnect in %.1fs", wait)
@@ -234,13 +239,22 @@ class HyperliquidWS:
             name = self.by_coin.get(data.get("coin"))
             if not name:
                 return
-            t = int(data.get("time") or time.time() * 1000)
+            rt = int(time.time() * 1000)
+            t = int(data.get("time") or rt)
             if t - self._last_book.get(name, 0) < self.book_every_ms:
                 return
             self._last_book[name] = t
-            b = book_from_levels(name, t, data.get("levels"), self.depth_bps, "hyperliquid-ws")
+            b = book_from_levels(name, t, data.get("levels"), self.depth_bps, "hyperliquid-ws", rt=rt)
             if b:
                 self.out.put(("book", b))
+        elif ch == "trades" and isinstance(data, list):
+            rt = int(time.time() * 1000)
+            for x in data:
+                name = self.by_coin.get(x.get("coin"))
+                if name:
+                    self.out.put(("trade", Trade(name, int(x["time"]), float(x["px"]), float(x["sz"]),
+                                                 "buy" if x.get("side") == "B" else "sell", rt=rt,
+                                                 tid=int(x.get("tid", 0)))))
 
 
 def probe(seconds: float = 20.0, coins=("BTC", "ETH")) -> None:
