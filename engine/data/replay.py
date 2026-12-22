@@ -19,7 +19,7 @@ def streams(root: str, day: str) -> Dict[str, List[str]]:
     if not os.path.isdir(d):
         return out
     for name in sorted(os.listdir(d)):
-        if (name.endswith(".jsonl") or name.endswith(".jsonl.gz")) and not name.startswith("events"):
+        if name.endswith((".jsonl", ".jsonl.gz", ".parquet")) and not name.startswith("events"):
             market, stream = name.split(".")[0], name.split(".")[1]
             if stream not in out.setdefault(market, []):
                 out[market].append(stream)

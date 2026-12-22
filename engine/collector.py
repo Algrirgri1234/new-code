@@ -56,6 +56,9 @@ class Service:
             for m in self.coins:
                 self.candle_seen[m] = {r["t"] for r in read_lines(os.path.join(self.root, day, f"{m}.candles.jsonl"))}
 
+    def verify(self, now: int) -> None:
+        _verify(self, now)
+
     def candles(self, now: int) -> None:
         day = day_of(now)
         self._load_candle_seen(day)
@@ -120,6 +123,9 @@ class Service:
         if now - L["check"] >= 30_000:
             L["check"] = now
             self.col.check(now, list(self.coins))
+        if now - L.get("verify", 0) >= VERIFY_EVERY_MS and self.coins:
+            L["verify"] = now
+            self.verify(now)
         if now - L["candles"] >= 3_600_000:
             L["candles"] = now
             self.candles(now)
@@ -143,6 +149,31 @@ class Service:
 
 def _now() -> int:
     return int(time.time() * 1000)
+
+
+VERIFY_EVERY_MS = int(os.getenv("MD_VERIFY_EVERY_MS", "5000"))     # one market per call, round robin
+
+
+def _verify(self, now: int) -> None:
+    """Pull one market's REST snapshot and check the websocket against it (one market every 5 s = each market
+    about once a minute, far below the exchange's request budget)."""
+    names = sorted(self.coins)
+    i = self.last.get("verify_i", 0) % len(names)
+    self.last["verify_i"] = i + 1
+    name = names[i]
+    try:
+        d = self.rest._post({"type": "l2Book", "coin": self.coins[name]})
+        lv = d.get("levels") or [[], []]
+        if lv[0] and lv[1]:
+            self.col.on_rest_book(name, int(d["time"]), float(lv[0][0]["px"]), float(lv[1][0]["px"]), now)
+    except Exception as e:
+        log.warning("REST book check for %s failed: %s", name, e)
+    bad = self.col.needs_resync()
+    if bad and self.ws is not None:
+        self.files.event({"type": "resync", "markets": bad}, now)
+        for m in bad:
+            self.col.checker.resynced(m)
+        self.ws.reconnect()
 
 
 def main() -> None:

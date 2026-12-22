@@ -6,3 +6,4 @@ anthropic>=0.40
 tzdata
 websocket-client>=1.6
 pytest>=7
+pyarrow>=12

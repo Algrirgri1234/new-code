@@ -20,10 +20,11 @@ from .core.clock import LiveClock
 from .core.events import TF_MS, Alert, Bar, DataGap, Flatten, Timer
 from .core.num import json_default
 from .core.portfolio import Portfolio
-from .core.store import StateStore
+from .core.store import StateStore, atomic_write_json
 from .data.feed import BarAssembler
 from .data.hyperliquid import HyperliquidREST, HyperliquidWS
 from .data.recorder import TickRecorder
+from .obs.report import DailyReport
 from .recovery import apply_record, empty_state, trim
 from .system import System
 from .watchdog import read_halt
@@ -62,10 +63,15 @@ class PaperEngine:
                           venue_state=os.path.join(d, "venue_paper.json"))
         self.q: "queue.Queue" = queue.Queue()
         tf = cfg.strategy.tf
-        self.ws = HyperliquidWS({m: MARKETS[m][0] for m in self.instruments}, tf, self.q)
+        self.ws = HyperliquidWS({m: MARKETS[m][0] for m in self.instruments}, tf, self.q, book_every_ms=0,
+                                channels=("candle", "l2BookFast", "trades"))      # 5 levels ~0.5 s + every trade
         self.assembler = BarAssembler(tf, self._backfill, self._on_closed_bar, self._on_gap)
         self.connected = False
+        self.down_since = 0
+        self.cancelled_on_disconnect = False
         self.halted = False
+        self.last_heartbeat = 0
+        self.report = DailyReport(self.sys.bus, os.path.join(d, "report_state.json"), cfg.equity)
         self.last_reconcile = self.last_snapshot = self.last_equity = self.last_funding_hour = 0
         self.started = self.clock.now()
 
@@ -156,8 +162,25 @@ class PaperEngine:
                 self.sys.venue.apply_funding(sym, m["funding"], mark)
 
     # ------------------------------------------------------------ loop
+    def _heartbeat(self, now: int) -> None:
+        atomic_write_json(os.path.join(self.cfg.data_dir, "engine_heartbeat.json"), {"t": now, "pid": os.getpid()})
+
+    def _down_for(self, now: int) -> float:
+        """Seconds since the last heartbeat of the previous run (0 if there was none)."""
+        try:
+            with open(os.path.join(self.cfg.data_dir, "engine_heartbeat.json")) as f:
+                return max(0.0, (now - json.load(f)["t"]) / 1000)
+        except (OSError, ValueError, KeyError):
+            return 0.0
+
     def run(self) -> None:
         self.recover()
+        down = self._down_for(self.clock.now())
+        if down > self.cfg.risk.heartbeat_timeout_s:
+            n = self.sys.oms.cancel_all(f"engine was down {down:.0f}s") + self.sys.venue.cancel_all("stale after restart")
+            if n:
+                self.sys.bus.publish(Alert("warn", f"engine was down {down / 60:.0f} min: canceled {n} stale orders",
+                                           self.clock.now(), "orphan"))
         self.warm_up()
         self.sys.oms.reconcile()
         self.ws.start()
@@ -189,7 +212,10 @@ class PaperEngine:
                 was = self.connected
                 self.connected = item == "connected"
                 if was and not self.connected:
+                    self.down_since = now
                     self.sys.bus.publish(Alert("warn", "market data stream disconnected - reconnecting", now, "ws"))
+                elif self.connected:
+                    self.down_since, self.cancelled_on_disconnect = 0, False
             elif kind == "bar":
                 self.sys.risk.touch(item.symbol, now)
                 self.assembler.on_update(item, now)
@@ -197,8 +223,24 @@ class PaperEngine:
                 if self.recorder:
                     self.recorder.record("book", item, now)
                 self.sys.bus.publish(item)
+            elif kind == "trade":
+                self.sys.bus.publish(item)                 # queue position for resting paper orders
         self.assembler.on_timer(now)
         self.sys.bus.publish(Timer(now))
+        # Cancel-all-on-disconnect: blind orders are orders we can't manage
+        if (self.down_since and not self.cancelled_on_disconnect
+                and now - self.down_since > self.cfg.risk.disconnect_cancel_s * 1000):
+            self.cancelled_on_disconnect = True
+            n = self.sys.oms.cancel_all("market data disconnected")
+            self.sys.bus.publish(Alert("error", f"market data down {self.cfg.risk.disconnect_cancel_s:.0f}s: "
+                                                f"canceled {n} working orders", now, "disconnect"))
+        if now - self.last_heartbeat >= 10_000:
+            self.last_heartbeat = now
+            self._heartbeat(now)
+        clear = os.path.join(self.cfg.data_dir, "SAFE_CLEAR")
+        if os.path.exists(clear):
+            os.remove(clear)
+            self.sys.oms.clear_safe_mode()
         if self.ws.last_msg_ms and now - self.ws.last_msg_ms > 90_000:
             self.sys.bus.publish(Alert("error", "no market data for 90s", now, "stale"))
         self.funding(now)
@@ -232,7 +274,8 @@ def status(cfg: EngineCfg) -> None:
         if p.qty:
             print(f"  {s:7} qty {p.qty:+.6g} avg {p.avg_px:.6g} mark {pf.marks.get(s, 0):.6g}")
     print(f"kill switch: {st['risk'].get('kill') or 'off'}")
-    print(f"open orders: {sum(1 for o in st['orders'].values() if o.get('status') in ('NEW', 'PARTIAL'))}")
+    print(f"safe mode: {st.get('safe_mode') or 'off'}")
+    print(f"open orders: {len(trim(dict(st))['orders'])}")
 
 
 def main() -> None:

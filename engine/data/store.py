@@ -18,6 +18,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import time
 import zlib
 from typing import Dict, Iterator, Optional, Tuple
@@ -61,21 +62,37 @@ class DayFiles:
             f.flush()
 
     def compress_old(self, today: str, wait: bool = False) -> list:
-        """gzip every plain .jsonl of past days (low priority, in the background)."""
+        """Past days: market streams to Parquet (or gzip if pyarrow is missing), events to gzip.
+        Low priority, in the background; a failed conversion leaves the JSON file as it was."""
+        from . import columnar
+        parquet = columnar.available()
         started = []
         for d in self.days():
             if d >= today:
                 continue
             p = os.path.join(self.root, d)
+            to_parquet = []
             for name in os.listdir(p):
-                if name.endswith(".jsonl") and name != "events.jsonl":
-                    full = os.path.join(p, name)
-                    if os.path.exists(full + ".gz"):
-                        os.remove(full + ".gz")              # an unfinished earlier attempt
+                if not name.endswith(".jsonl"):
+                    continue
+                full = os.path.join(p, name)
+                for stale in (full + ".gz", full[:-6] + ".parquet.tmp"):
+                    if os.path.exists(stale):
+                        os.remove(stale)                     # an unfinished earlier attempt
+                if parquet and name != "events.jsonl":
+                    to_parquet.append(full)
+                else:
                     proc = subprocess.Popen(["nice", "-n", "15", "gzip", "-6", full])
                     started.append(full)
                     if wait:
                         proc.wait()
+            if to_parquet:
+                proc = subprocess.Popen(["nice", "-n", "15", sys.executable, "-m", "engine.data.columnar", *to_parquet],
+                                        cwd=os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                                        stdout=subprocess.DEVNULL)
+                started.extend(to_parquet)
+                if wait:
+                    proc.wait()
         return started
 
     def close(self) -> None:
@@ -126,13 +143,21 @@ def _repair_tail(path: str) -> None:
 
 
 def data_path(directory: str, market: str, stream: str) -> str:
-    """The readable file for a stream: the plain one if it is still there, else the compressed one."""
+    """The readable file for a stream: the plain one if it is still there, else Parquet, else gzip."""
     plain = os.path.join(directory, f"{market}.{stream}.jsonl")
-    return plain if os.path.exists(plain) else plain + ".gz"
+    if os.path.exists(plain):
+        return plain
+    pq = os.path.join(directory, f"{market}.{stream}.parquet")
+    return pq if os.path.exists(pq) else plain + ".gz"
 
 
 def read_lines(path: str) -> Iterator[dict]:
-    """Read .jsonl or .jsonl.gz; skips torn lines and stops quietly at a cut-off end."""
+    """Read .jsonl, .jsonl.gz or .parquet; skips torn lines and stops quietly at a cut-off end."""
+    if path.endswith(".parquet"):
+        from .columnar import read
+        if os.path.exists(path):
+            yield from read(path)
+        return
     if not os.path.exists(path):
         alt = path[:-3] if path.endswith(".gz") else path + ".gz"
         if not os.path.exists(alt):

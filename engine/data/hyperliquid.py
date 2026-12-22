@@ -152,6 +152,14 @@ class HyperliquidWS:
         self._thread = threading.Thread(target=self._run, name="hl-ws", daemon=True)
         self._thread.start()
 
+    def reconnect(self):
+        """Drop the socket; the run loop reconnects (with backoff) and subscribes again: a fresh set of snapshots."""
+        try:
+            if self._ws:
+                self._ws.close()
+        except Exception:
+            pass
+
     def stop(self):
         self._stop.set()
         try:
