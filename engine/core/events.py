@@ -139,20 +139,65 @@ class Trade:
             self.rt = self.t
 
 
+class Direction(str, Enum):
+    LONG = "LONG"
+    SHORT = "SHORT"
+    FLAT = "FLAT"
+
+    @property
+    def sign(self) -> int:
+        return {"LONG": 1, "SHORT": -1, "FLAT": 0}[self.value]
+
+    @staticmethod
+    def of(x) -> "Direction":
+        if isinstance(x, Direction):
+            return x
+        if isinstance(x, str):
+            return Direction(x.upper())
+        return Direction.LONG if x > 0 else Direction.SHORT if x < 0 else Direction.FLAT
+
+
 @dataclass
 class Signal:
-    """A strategy's view on one symbol. It says nothing about size: that is the risk engine's job."""
+    """SignalEvent: a strategy's view on one symbol. It never sends orders and says nothing about size in money:
+    that is the risk engine's job. `to_event()` gives the unified schema shared by every strategy."""
     symbol: str
     t: int
-    strategy: str
-    direction: int            # +1 long, -1 short, 0 flat
-    strength: float           # 0..1, how far toward a full position the strategy wants to be
-    confidence: float         # 0..1
-    horizon: int              # how long the view is meant to hold, in milliseconds
-    expected_edge: float      # expected return over the horizon after costs, in basis points
-    regime: str               # e.g. "trend", "range", "high_vol", "no_data"
+    strategy_id: str
+    direction: Direction          # LONG | SHORT | FLAT (ints +1/-1/0 are accepted and converted)
+    strength: float               # 0..1, how far toward a full position the strategy wants to be
+    confidence: float             # 0..1
+    horizon_ms: int               # how long the view is meant to hold
+    expected_edge_bps: float      # expected return over the horizon after costs
+    regime: str                   # TRENDING | MEAN_REVERTING | HIGH_VOL_CHOP | ILLIQUID_SHOCK | UNKNOWN
     features: Dict[str, float] = field(default_factory=dict)
-    reason: str = ""
+    reason: str = ""              # for humans
+    reason_code: str = ""         # for machines, e.g. TREND_LONG, FLAT_RANGE
+    max_slippage_bps: float = 0.0 # beyond this, crossing the spread eats the edge: execution must not pay more
+    component: bool = False       # one input of a combined signal (audited, not traded on its own)
+
+    def __post_init__(self):
+        self.direction = Direction.of(self.direction)
+        for name in ("strength", "confidence"):
+            v = getattr(self, name)
+            if not 0.0 <= v <= 1.0:
+                raise ValueError(f"{name} must be within 0..1, got {v}")
+        if self.horizon_ms < 0:
+            raise ValueError("horizon_ms must be >= 0")
+        if self.expected_edge_bps != self.expected_edge_bps:
+            raise ValueError("expected_edge_bps is NaN")
+        if not self.reason_code:
+            self.reason_code = f"{self.strategy_id.upper()}_{self.direction.value}"
+
+    @property
+    def sign(self) -> int:
+        return self.direction.sign
+
+    def to_event(self) -> dict:
+        return {"strategy_id": self.strategy_id, "symbol": self.symbol, "direction": self.direction.value,
+                "expected_edge_bps": self.expected_edge_bps, "confidence": self.confidence,
+                "horizon_ms": self.horizon_ms, "max_slippage_bps": self.max_slippage_bps, "regime": self.regime,
+                "reason_code": self.reason_code}
 
 
 @dataclass

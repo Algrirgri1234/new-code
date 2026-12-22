@@ -11,6 +11,10 @@
 #                             (stops the old bot so Telegram gets one stream; add "keep-old" to leave it running)
 #   bash engine.sh status     service state, equity, positions, last log lines
 #   bash engine.sh stop       stop the engine
+#   bash engine.sh paper-install   tests, then the paper engine + the watchdog (the old bot keeps running)
+#   bash engine.sh safe-clear      leave Safe Mode after checking why positions disagreed
+#   bash engine.sh micro [days]    does order-book imbalance beat the fees? (on our recorded data)
+#   bash engine.sh audit-verify    check that no audit line was edited or removed
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 PY="$DIR/venv/bin/python"
@@ -136,6 +140,26 @@ UNIT
     ;;
   stop)
     sudo systemctl stop quant-engine && echo "engine stopped"
+    ;;
+  paper-install)
+    bash "$DIR/engine.sh" install keep-old && bash "$DIR/engine.sh" watchdog-install
+    ;;
+  safe-clear)
+    touch "$DIR/engine_data/SAFE_CLEAR" && echo "safe mode will clear within a second"
+    ;;
+  micro)
+    nice -n 10 "$PY" -m engine.research_micro --days "${2:-3}"
+    ;;
+  audit-verify)
+    "$PY" -c "
+import glob, sys
+from engine.obs.audit import verify_chain
+bad = 0
+for p in sorted(glob.glob('$DIR/engine_data/audit/audit-*.jsonl')):
+    r = verify_chain(p)
+    print(p.split('/')[-1], 'intact' if r is None else f'BROKEN at line {r}')
+    bad += r is not None
+sys.exit(1 if bad else 0)"
     ;;
   *)
     sed -n '2,14p' "$0"

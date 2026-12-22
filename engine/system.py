@@ -7,7 +7,7 @@ from typing import Callable, Dict, List, Optional
 
 from .config import EngineCfg
 from .core.bus import EventBus
-from .core.events import Bar, Book, EquityMark
+from .core.events import Bar, Book, EquityMark, Trade
 from .core.instruments import Instrument
 from .core.portfolio import Portfolio
 from .obs.alerts import AlertSink
@@ -16,6 +16,8 @@ from .oms.oms import OMS
 from .risk.limits import RiskEngine
 from .risk.portfolio import PortfolioConstructor
 from .signals.engine import SignalEngine
+from .signals.micro import FeatureStore
+from .signals.regime import LiquidityMonitor
 from .signals.history import HistoryView
 from .signals.trend import TrendStrategy
 from .venues.paper import PaperVenue
@@ -47,7 +49,9 @@ class System:
                                approve=lambda intent, qty: self.oms.submit(intent, qty), record=self._rec)
         self.oms = OMS(cfg.exec, self.bus, now, self.venue, instruments, self.pf, self.risk.books, record=self._rec,
                        force_algo=force_algo)
-        self.strategy = TrendStrategy(cfg.strategy, round_trip_cost_bps(cfg))
+        self.liquidity = LiquidityMonitor()
+        self.features = FeatureStore()
+        self.strategy = TrendStrategy(cfg.strategy, round_trip_cost_bps(cfg), shocked=self.liquidity.shocked)
         self.signals = SignalEngine(self.bus, self.view, [self.strategy], self.symbols, cfg.strategy.tf)
         self.portfolio = PortfolioConstructor(cfg, self.bus, self.pf, self.view, instruments,
                                               pending_qty=self.oms.pending_qty, submit=self.risk.submit)
@@ -55,6 +59,7 @@ class System:
         self.alerts = AlertSink(self.bus, cfg.telegram_token, cfg.telegram_chat, send=alert_send)
         self.bus.subscribe(Bar, self._on_bar)
         self.bus.subscribe(Book, self._on_book)
+        self.bus.subscribe(Trade, self._on_trade)
 
     def _rec(self, kind: str, data: dict) -> None:
         self.record(kind, data)
@@ -67,6 +72,13 @@ class System:
     def _on_book(self, b: Book) -> None:
         if b.symbol in self.inst and b.mid > 0:
             self.pf.mark(b.symbol, b.mid)
+            if b.source != "bt":                    # synthetic backtest books say nothing about liquidity
+                self.liquidity.on_book(b.symbol, b.spread_bps, b.bid_depth_usd + b.ask_depth_usd)
+                self.features.on_book(b.symbol, b.rt, b.bids, b.asks)
+
+    def _on_trade(self, tr: Trade) -> None:
+        if tr.symbol in self.inst:
+            self.features.on_trade(tr.symbol, tr.rt, tr.sz, tr.side)
 
     def mark_equity(self, t: int) -> float:
         eq = self.pf.equity()

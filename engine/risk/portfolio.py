@@ -31,7 +31,8 @@ class PortfolioConstructor:
         bus.subscribe(Flatten, self.on_flatten)
 
     def on_signal(self, sig: Signal) -> None:
-        self.signals[sig.symbol] = sig
+        if not sig.component:                    # inputs of a combined signal are audited, not traded
+            self.signals[sig.symbol] = sig
 
     def ready(self, now: int, wait_ms: int = 60_000) -> Optional[int]:
         """The bar-close time to rebalance for, once every symbol reported for it (or after `wait_ms`)."""
@@ -66,17 +67,17 @@ class PortfolioConstructor:
         r = self.cfg.risk
         syms = sorted(self.signals)
         vols, corr = self._vols_and_corr(syms)
-        horizon_years = {s: sig.horizon / (365 * 86_400_000) for s, sig in self.signals.items()}
+        horizon_years = {s: sig.horizon_ms / (365 * 86_400_000) for s, sig in self.signals.items()}
         w: Dict[str, float] = {}
         for s in syms:
             sig = self.signals[s]
-            if sig.direction == 0 or s not in vols or s not in self.inst:
+            if sig.sign == 0 or s not in vols or s not in self.inst:
                 w[s] = 0.0
                 continue
-            raw = sig.direction * sig.strength * sig.confidence
+            raw = sig.sign * sig.strength * sig.confidence
             vt = vol_target_notional(1.0, raw, vols[s], r.target_vol)
             var_h = vols[s] ** 2 * horizon_years[s]
-            kelly = fractional_kelly_notional(1.0, sig.expected_edge / 1e4, var_h, r.kelly_fraction, r.kelly_cap)
+            kelly = fractional_kelly_notional(1.0, sig.expected_edge_bps / 1e4, var_h, r.kelly_fraction, r.kelly_cap)
             mag = min(abs(vt), kelly) if kelly > 0 else 0.0
             w[s] = mag * (1 if raw > 0 else -1)
         w = scale_to_target(w, vols, corr, r.target_vol)
@@ -130,8 +131,8 @@ class PortfolioConstructor:
                                  order_type=OrderType.LIMIT, post_only=True, reduce_only=reduce_only,
                                  algo=algo, urgency=0.6 if (close_all or flip) else 0.2,
                                  reason=(sig.reason if sig else "") + f" | target {w:+.2f}x equity", t=t,
-                                 expected_edge_bps=sig.expected_edge if sig else 0.0,
-                                 max_slippage_bps=getattr(sig, "max_slippage_bps", 0.0) if sig else 0.0)
+                                 expected_edge_bps=sig.expected_edge_bps if sig else 0.0,
+                                 max_slippage_bps=sig.max_slippage_bps if sig else 0.0)
             intents.append(intent)
             self.submit(intent)
         return intents
