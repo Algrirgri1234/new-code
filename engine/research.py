@@ -10,6 +10,7 @@ import time
 
 from .backtest.metrics import fmt
 from .backtest.registry import dataset_hash, record
+from .backtest.stress import daily_returns, fmt_mc, monte_carlo, stressed
 from .backtest.walkforward import walk_forward
 from .config import MARKETS, ROOT, load
 from .data.binance import BinanceHistory
@@ -21,6 +22,7 @@ def main() -> None:
     ap.add_argument("--train", type=int, default=365)
     ap.add_argument("--test", type=int, default=90)
     ap.add_argument("--markets", default="")
+    ap.add_argument("--no-stress", action="store_true", help="skip the doubled-costs rerun")
     args = ap.parse_args()
     cfg = load()
     tf = cfg.strategy.tf
@@ -61,9 +63,19 @@ def main() -> None:
             hold = px[ts[-1]] / px[ts[0]] - 1
             print(f"  (BTC buy-and-hold over the same period: {100 * hold:+.1f}%)")
     print("\nstarting equity per window carries over; fees, slippage and funding are included")
+    mc = monte_carlo(daily_returns(res["oos_curve"]))
+    print("\nMONTE CARLO (out-of-sample days, block bootstrap):\n  " + fmt_mc(mc))
+    stress = None
+    if not args.no_stress:
+        print("\nSTRESS: fees x2, slippage x2, latency x4 ...", flush=True)
+        rs = walk_forward(stressed(cfg), bars, inst, funding, train_days=args.train, test_days=args.test,
+                          log=lambda s: None)
+        stress = rs["oos"]
+        print("  " + fmt(stress))
     path = record("walkforward", cfg, bars, funding, res["oos"],
                   extra={"windows": [{k: v for k, v in w.items()} for w in res["windows"]],
-                         "train_days": args.train, "test_days": args.test, "btc_hold": hold})
+                         "train_days": args.train, "test_days": args.test, "btc_hold": hold,
+                         "monte_carlo": mc, "stress_costs_x2": stress})
     print(f"saved: {os.path.relpath(path)}  (data {dataset_hash(bars, funding)[:12]})")
 
 

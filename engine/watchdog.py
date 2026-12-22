@@ -40,9 +40,10 @@ def read_halt(data_dir: str) -> Optional[dict]:
         return {"reason": "unreadable HALT file", "kind": "manual"}   # fail closed
 
 
-def write_halt(data_dir: str, reason: str, kind: str, t: int, until: int = 0) -> None:
+def write_halt(data_dir: str, reason: str, kind: str, t: int, until: int = 0, cancel_all: bool = True) -> None:
     os.makedirs(data_dir, exist_ok=True)
-    atomic_write_json(halt_path(data_dir), {"reason": reason, "kind": kind, "t": t, "until": until})
+    atomic_write_json(halt_path(data_dir), {"reason": reason, "kind": kind, "t": t, "until": until,
+                                            "cancel_all": cancel_all})
 
 
 def clear_halt(data_dir: str) -> None:
@@ -65,14 +66,43 @@ def venue_equity(state: dict, marks: Dict[str, float]) -> float:
     return eq
 
 
+def loss_window(closed: list, since: int, max_streak: int, window: int, min_win_rate: float) -> Optional[str]:
+    """closed: [[t, symbol, pnl after fees], ...] oldest first. Only trades after `since` count."""
+    pnl = [float(x[2]) for x in closed if x[0] > since]
+    streak = 0
+    for x in reversed(pnl):
+        if x < 0:
+            streak += 1
+        else:
+            break
+    if streak >= max_streak:
+        return f"{streak} losing trades in a row (limit {max_streak})"
+    if len(pnl) >= window:
+        last = pnl[-window:]
+        wr = sum(1 for x in last if x > 0) / window
+        if wr < min_win_rate:
+            return f"win rate {100 * wr:.0f}% over the last {window} trades (limit {100 * min_win_rate:.0f}%)"
+    return None
+
+
 class Watchdog:
+    """Independent of the engine process: its own prices (from the exchange), the venue's own numbers.
+
+    Halts it can write (the venue refuses new risk and cancels working orders while a HALT exists):
+    daily (lifts next UTC day) · max_dd (manual) · loss_window (lifts after a pause) · orphan (engine silent while
+    orders are working; lifts when the engine's heartbeat is back)."""
+
     def __init__(self, data_dir: str, daily_limit: float, max_dd: float, prices: Callable[[], Dict[str, float]],
-                 alert: Callable[[str, str], None] = lambda level, text: None, now: Callable[[], int] = None):
+                 alert: Callable[[str, str], None] = lambda level, text: None, now: Callable[[], int] = None,
+                 max_streak: int = 5, window: int = 20, min_win_rate: float = 0.25, pause_h: float = 6.0,
+                 heartbeat_timeout_s: float = 90.0):
         self.dir, self.daily, self.max_dd = data_dir, daily_limit, max_dd
         self.prices, self.alert = prices, alert
         self.now = now or (lambda: int(time.time() * 1000))
+        self.max_streak, self.window, self.min_win_rate = max_streak, window, min_win_rate
+        self.pause_ms, self.hb_ms = int(pause_h * 3_600_000), int(heartbeat_timeout_s * 1000)
         self.state_path = os.path.join(data_dir, "watchdog.json")
-        self.state = {"day": None, "day_start": None, "peak": None}
+        self.state = {"day": None, "day_start": None, "peak": None, "loss_reset_t": 0}
         if os.path.exists(self.state_path):
             with open(self.state_path) as f:
                 self.state.update(json.load(f))
@@ -81,9 +111,16 @@ class Watchdog:
         now = self.now()
         day = now // DAY
         h = read_halt(self.dir)
-        if h and h.get("kind") == "daily" and h.get("until") and now >= h["until"]:
+        if h and h.get("kind") in ("daily", "loss_window") and h.get("until") and now >= h["until"]:
             clear_halt(self.dir)
-            self.alert("info", "daily loss halt lifted: new day")
+            if h["kind"] == "loss_window":
+                self.state["loss_reset_t"] = now          # the losers that caused the pause don't count again
+            self.alert("info", f"{h['kind']} halt lifted")
+            h = None
+        hb_age = self._heartbeat_age(now)
+        if h and h.get("kind") == "orphan" and hb_age is not None and hb_age <= self.hb_ms:
+            clear_halt(self.dir)
+            self.alert("info", "engine heartbeat is back: orphan halt lifted")
             h = None
         try:
             with open(os.path.join(self.dir, "venue_paper.json")) as f:
@@ -101,6 +138,17 @@ class Watchdog:
         atomic_write_json(self.state_path, s)
         if h:
             return h["kind"]
+        if hb_age is not None and hb_age > self.hb_ms and vstate.get("orders"):
+            why = f"engine silent for {hb_age // 1000}s with {len(vstate['orders'])} working orders"
+            write_halt(self.dir, why, "orphan", now)
+            self.alert("critical", f"ORPHAN GUARD: {why}. Canceling every open order.")
+            return "orphan"
+        lw = loss_window(vstate.get("closed", []), s.get("loss_reset_t", 0), self.max_streak, self.window,
+                         self.min_win_rate)
+        if lw:
+            write_halt(self.dir, lw, "loss_window", now, until=now + self.pause_ms)
+            self.alert("critical", f"LOSS WINDOW: {lw}. No new risk for {self.pause_ms / 3_600_000:.0f}h.")
+            return "loss_window"
         if eq <= s["day_start"] * (1 - self.daily):
             why = f"down {100 * (1 - eq / s['day_start']):.1f}% today (limit {100 * self.daily:.0f}%)"
             write_halt(self.dir, why, "daily", now, until=(day + 1) * DAY)
@@ -112,6 +160,13 @@ class Watchdog:
             self.alert("critical", f"EXTERNAL KILL SWITCH: {why}. Trading stopped until you remove the halt.")
             return "max_dd"
         return None
+
+    def _heartbeat_age(self, now: int) -> Optional[int]:
+        try:
+            with open(os.path.join(self.dir, "engine_heartbeat.json")) as f:
+                return now - int(json.load(f)["t"])
+        except (OSError, ValueError, KeyError):
+            return None
 
 
 def main() -> None:
@@ -150,8 +205,11 @@ def main() -> None:
                     out[m] = float(d[coin])
         return out
 
-    wd = Watchdog(cfg.data_dir, cfg.risk.daily_dd_kill, cfg.risk.max_dd_kill, prices,
-                  alert=lambda level, text: bus.publish(Alert(level, text, int(time.time() * 1000), "watchdog")))
+    r = cfg.risk
+    wd = Watchdog(cfg.data_dir, r.daily_dd_kill, r.max_dd_kill, prices,
+                  alert=lambda level, text: bus.publish(Alert(level, text, int(time.time() * 1000), "watchdog")),
+                  max_streak=r.max_consecutive_losses, window=r.loss_window_trades, min_win_rate=r.min_win_rate,
+                  pause_h=r.loss_pause_h, heartbeat_timeout_s=r.heartbeat_timeout_s)
     log.info("watchdog running: daily limit %.0f%%, peak limit %.0f%%", 100 * wd.daily, 100 * wd.max_dd)
     while True:
         try:

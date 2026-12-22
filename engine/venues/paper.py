@@ -86,10 +86,10 @@ class PaperVenue:
         self.inflight = [(t, c) for t, c in self.inflight if c != client_id]
         self._update(o, OrderStatus.CANCELED, why)
 
-    def cancel_all(self, why: str) -> int:
+    def cancel_all(self, why: str, keep_reduce_only: bool = False) -> int:
         n = 0
         for c, o in list(self.orders.items()):
-            if not o.status.terminal:
+            if not o.status.terminal and not (keep_reduce_only and o.reduce_only):
                 self.cancel(c, why)
                 n += 1
         return n
@@ -130,7 +130,7 @@ class PaperVenue:
         """A HALT that asks to cancel everything (orphan guard, kill switch) empties the book of our orders."""
         h = self._halt()
         if h and h.get("cancel_all") and h.get("t", 0) != self._halt_seen:
-            n = self.cancel_all(f"external kill switch: {h.get('reason', '')}")
+            n = self.cancel_all(f"external kill switch: {h.get('reason', '')}", keep_reduce_only=True)
             self._halt_seen = h.get("t", 0)
             if n:
                 log.warning("kill switch canceled %d open orders", n)
