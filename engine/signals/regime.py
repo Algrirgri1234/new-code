@@ -59,13 +59,16 @@ def classify_bars(closes: List[float], er_window: int, er_min: float, vol_pct_wi
 
 
 class LiquidityMonitor:
-    """ILLIQUID_SHOCK when the spread is > `spread_mult` x its recent median, or the depth near the touch
-    < `depth_frac` x its recent median. Needs `min_obs` books before it judges anything."""
+    """ILLIQUID_SHOCK when the spread is > `spread_mult` x its recent median (and above `min_spread_bps`), or the
+    depth near the touch < `depth_frac` x its recent median. Needs `min_obs` books before it judges anything.
+    The absolute floor matters on liquid markets: found live, ZEC's spread going 0.1 -> 1.1 bps was flagged."""
 
-    def __init__(self, window: int = 600, spread_mult: float = 4.0, depth_frac: float = 0.25, min_obs: int = 60):
+    def __init__(self, window: int = 600, spread_mult: float = 4.0, depth_frac: float = 0.25, min_obs: int = 60,
+                 min_spread_bps: float = 5.0):
         self.spread: Dict[str, Deque[float]] = defaultdict(lambda: deque(maxlen=window))
         self.depth: Dict[str, Deque[float]] = defaultdict(lambda: deque(maxlen=window))
         self.spread_mult, self.depth_frac, self.min_obs = spread_mult, depth_frac, min_obs
+        self.min_spread = min_spread_bps        # a 0.1 -> 1 bps move is noise on a one-tick market, not a shock
         self.last: Dict[str, str] = {}
 
     @staticmethod
@@ -78,7 +81,7 @@ class LiquidityMonitor:
         why = None
         if len(sp) >= self.min_obs:
             ms, md = self._median(sp), self._median(dp)
-            if ms > 0 and spread_bps > self.spread_mult * ms:
+            if ms > 0 and spread_bps > max(self.spread_mult * ms, self.min_spread):
                 why = f"spread {spread_bps:.1f}bps vs normal {ms:.1f}"
             elif md > 0 and depth_usd < self.depth_frac * md:
                 why = f"depth {depth_usd:,.0f}$ vs normal {md:,.0f}$"

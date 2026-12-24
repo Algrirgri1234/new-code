@@ -81,6 +81,7 @@ def test_liquidity_shock_and_strategy_stands_aside():
     lm = LiquidityMonitor(min_obs=20)
     for _ in range(30):
         assert lm.on_book("BTC", 1.0, 1e6) is None
+    assert lm.on_book("BTC", 3.0, 1e6) is None                 # 3x but only 3 bps: noise, not a shock
     assert "spread" in lm.on_book("BTC", 9.0, 1e6)
     assert lm.shocked("BTC")
     assert "depth" in lm.on_book("BTC", 1.0, 1e5)
