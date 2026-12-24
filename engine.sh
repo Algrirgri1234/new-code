@@ -22,6 +22,8 @@
 #   bash engine.sh set-tf TF       switch the paper engine to timeframe TF (writes .env, restarts it)
 #   bash engine.sh screen [args]   fast walk-forward screen (seconds to minutes), e.g. screen --tf 1h --years 2
 #   bash engine.sh apply NAME      apply engine_data/recommended_NAME.env (from screen) to the paper engine, restart
+#   bash engine.sh autodeploy-install   every 5 min: new commits on main are tested, then deployed (Telegram reports)
+#   bash engine.sh autodeploy-remove | autodeploy-status | rollback (back to the version before the last auto-deploy)
 #   bash engine.sh dashboard-install   live web page (read-only) over an HTTPS tunnel; the link goes to Telegram
 #   bash engine.sh dashboard-status | dashboard-link (send the link again) | dashboard-newkey (new secret, old links die)
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -229,6 +231,45 @@ UNIT
     fi
     mv "$DIR/.env.tmp" "$DIR/.env"
     sudo systemctl restart quant-engine && echo "paper engine restarted with $(basename "$F") (old settings in .env.bak)"
+    ;;
+  autodeploy-install)
+    sudo tee /etc/systemd/system/autodeploy.service >/dev/null <<UNIT
+[Unit]
+Description=Test and deploy new commits from GitHub main
+
+[Service]
+Type=oneshot
+User=$(whoami)
+WorkingDirectory=$DIR
+ExecStart=/bin/bash $DIR/engine/autodeploy.sh
+UNIT
+    sudo tee /etc/systemd/system/autodeploy.timer >/dev/null <<UNIT
+[Unit]
+Description=Check GitHub for bot updates every 5 minutes
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+
+[Install]
+WantedBy=timers.target
+UNIT
+    sudo systemctl daemon-reload && sudo systemctl enable --now autodeploy.timer
+    echo "autodeploy: $(systemctl is-active autodeploy.timer) (checks GitHub every 5 minutes)"
+    ;;
+  autodeploy-remove)
+    sudo systemctl disable --now autodeploy.timer && echo "autodeploy off"
+    ;;
+  autodeploy-status)
+    echo "timer: $(systemctl is-active autodeploy.timer 2>/dev/null) · server at $(git -C "$DIR" log -1 --format='%h %s' | cut -c1-80)"
+    [ -f "$DIR/engine_data/.autodeploy.failed" ] && echo "last failed update: $(cut -c1-7 "$DIR/engine_data/.autodeploy.failed") (see engine_data/autodeploy-tests.txt)"
+    sudo journalctl -u autodeploy -n 5 --no-pager -o cat 2>/dev/null
+    ;;
+  rollback)
+    P=$(cat "$DIR/engine_data/.autodeploy.previous" 2>/dev/null) || { echo "no previous version recorded"; exit 1; }
+    sudo systemctl disable --now autodeploy.timer
+    git -C "$DIR" checkout -q --detach "$P" && echo "back on ${P:0:7}; autodeploy paused (autodeploy-install to resume)"
+    for s in md-collector quant-engine risk-watchdog quant-dashboard; do systemctl is-active --quiet $s && sudo systemctl restart $s; done
     ;;
   research-bg)
     TF="${2:-1h}"; shift 2
