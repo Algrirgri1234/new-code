@@ -138,3 +138,20 @@ def test_audit_chain_detects_edits(tmp_path):
     lines[1] = lines[1].replace('"kind"', '"kind" ', 1)      # someone edits one past line
     path.write_text("\n".join(lines) + "\n")
     assert verify_chain(str(path)) == 3                      # the line after the edit no longer matches
+
+
+def test_live_trade_feed_in_arabic():
+    from engine.core.events import Alert, Signal
+    s, clock, rec = build(latency_ms=100)
+    sent = []
+    s.bus.subscribe(Alert, lambda a: sent.append(a.text))
+    old = Signal("BTC", T0 - 10, "trend", 1, 1.0, 1.0, 1, 30.0, "TRENDING")
+    s.bus.publish(old)                                       # history before start: silent
+    s.bus.publish(Signal("BTC", T0 + 1, "trend", 1, 1.0, 1.0, 1, 30.0, "TRENDING"))   # same view: silent
+    assert not [t for t in sent if "قرار" in t]
+    s.bus.publish(Signal("BTC", T0 + 2, "trend", 0, 0.0, 0.0, 1, 0.0, "MEAN_REVERTING", reason="flat: range"))
+    assert any("قرار BTC" in t and "خارج السوق" in t for t in sent)
+    s.oms.submit(OrderIntent("tf", "BTC", Side.BUY, 1, algo="market", urgency=1.0), 1)
+    tick(s, clock, 200)
+    msg = [t for t in sent if "صفقة تجريبية" in t]
+    assert msg and "شراء BTC" in msg[0] and "المركز الآن: +1 BTC" in msg[0]

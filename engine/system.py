@@ -12,6 +12,7 @@ from .core.instruments import Instrument
 from .core.portfolio import Portfolio
 from .obs.alerts import AlertSink
 from .obs.audit import AuditLog
+from .obs.trades import TradeNotifier
 from .oms.oms import OMS
 from .risk.limits import RiskEngine
 from .risk.portfolio import PortfolioConstructor
@@ -57,6 +58,7 @@ class System:
                                               pending_qty=self.oms.pending_qty, submit=self.risk.submit)
         self.audit = AuditLog(self.bus, audit_dir, keep_in_memory=audit_memory)
         self.alerts = AlertSink(self.bus, cfg.telegram_token, cfg.telegram_chat, send=alert_send)
+        self.trades = TradeNotifier(self.bus, now, self.pf.equity, lambda s: float(self.pf.qty(s)))
         self.bus.subscribe(Bar, self._on_bar)
         self.bus.subscribe(Book, self._on_book)
         self.bus.subscribe(Trade, self._on_trade)
