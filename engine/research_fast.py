@@ -9,7 +9,7 @@ import itertools
 import os
 import time
 
-from .backtest.fast import avg_corr, calibrate_beta, features, simulate, stats
+from .backtest.fast import avg_corr, calibrate_parts, features, simulate, stats
 from .backtest.stress import daily_returns, fmt_mc, monte_carlo
 from .config import MARKETS, ROOT, load
 from .core.events import TF_MS
@@ -93,8 +93,11 @@ def main() -> None:
         for g in grid:
             p = {**base, **g}
             f = data["feats"][tuple(g["lookbacks"])]
-            betas = {s: calibrate_beta(f[s], data["closes"][s], g["lookbacks"], p["horizon"], tr0, ts, warm)
-                     for s in data["syms"]}
+            parts = [calibrate_parts(f[s], [x or 0.0 for x in data["closes"][s]], g["lookbacks"], p["horizon"],
+                                     tr0, ts, warm) for s in data["syms"]]
+            den = sum(d for _, d in parts)
+            pooled = sum(n for n, _ in parts) / den if den > 0 else 0.0      # one beta for all markets, like the engine
+            betas = {s: pooled for s in data["syms"]}
             res = simulate(data, p, risk, betas, tr0, ts, warm, args.cost, rho)
             sh = stats(res["curve"], args.tf, args.train / 365)["sharpe"] if res["trades"] else -1e9
             if sh > best_sh:

@@ -86,8 +86,13 @@ def raw_signal(f: dict, i: int, lookbacks: Sequence[int]) -> Optional[Tuple[floa
 
 
 def calibrate_beta(f: dict, closes: Sequence[float], lookbacks, horizon: int, lo: int, hi: int, warm: int) -> float:
-    """sum(s*y)/sum(s^2), y = forward horizon log return / horizon vol, using bars [lo, hi) whose forward window
-    also ends before hi (nothing from the test window)."""
+    num, den = calibrate_parts(f, closes, lookbacks, horizon, lo, hi, warm)
+    return num / den if den > 0 else 0.0
+
+
+def calibrate_parts(f: dict, closes: Sequence[float], lookbacks, horizon: int, lo: int, hi: int, warm: int):
+    """sum(s*y), sum(s^2) with y = forward horizon log return / horizon vol, using bars [lo, hi) whose forward
+    window also ends before hi (nothing from the test window). The engine pools these over all markets."""
     num = den = 0.0
     for i in range(max(lo, warm), hi - horizon, 3):
         rs = raw_signal(f, i, lookbacks)
@@ -97,7 +102,7 @@ def calibrate_beta(f: dict, closes: Sequence[float], lookbacks, horizon: int, lo
         y = math.log(closes[i + horizon] / closes[i]) / (v * horizon ** 0.5)
         num += rs[0] * y
         den += rs[0] * rs[0]
-    return num / den if den > 0 else 0.0
+    return num, den
 
 
 def decide(f: dict, i: int, p: dict, beta: float, cost_bps: float, prev: int):
