@@ -24,6 +24,7 @@ from .core.store import StateStore, atomic_write_json
 from .data.feed import BarAssembler
 from .data.hyperliquid import HyperliquidREST, HyperliquidWS
 from .data.recorder import TickRecorder
+from .obs.live import LiveWriter
 from .obs.report import DailyReport
 from .recovery import apply_record, empty_state, trim
 from .system import System
@@ -72,6 +73,8 @@ class PaperEngine:
         self.halted = False
         self.last_heartbeat = 0
         self.report = DailyReport(self.sys.bus, os.path.join(d, "report_state.json"), cfg.equity)
+        self.live = LiveWriter(d)
+        self.halt_info = None
         self.last_reconcile = self.last_snapshot = self.last_equity = self.last_funding_hour = 0
         self.started = self.clock.now()
 
@@ -253,7 +256,12 @@ class PaperEngine:
             self.halted = False
         if now - self.last_equity >= 60_000:
             self.last_equity = now
-            self.sys.mark_equity(now)
+            self.live.equity(now, self.sys.mark_equity(now))
+        self.halt_info = halt
+        try:
+            self.live.maybe_write(self.sys, self.cfg, now, self.connected, halt)
+        except Exception:
+            log.exception("live state for the dashboard failed")     # the dashboard must never stop trading
         self.sys.maybe_rebalance(now, wait_ms=60_000)
         if now - self.last_reconcile >= self.cfg.reconcile_every_s * 1000:
             self.last_reconcile = now

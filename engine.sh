@@ -16,6 +16,8 @@
 #   bash engine.sh micro [days]    does order-book imbalance beat the fees? (on our recorded data)
 #   bash engine.sh audit-verify    check that no audit line was edited or removed
 #   bash engine.sh trades [n]      the last n paper trades (default 20)
+#   bash engine.sh dashboard-install   live web page (read-only) over an HTTPS tunnel; the link goes to Telegram
+#   bash engine.sh dashboard-status | dashboard-link (send the link again) | dashboard-newkey (new secret, old links die)
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 PY="$DIR/venv/bin/python"
@@ -153,6 +155,53 @@ UNIT
     ;;
   trades)
     "$PY" -m engine.obs.trades "${2:-20}"
+    ;;
+  dashboard-install)
+    mkdir -p "$DIR/bin"
+    if [ ! -x "$DIR/bin/cloudflared" ]; then
+      case "$(uname -m)" in x86_64) A=amd64;; aarch64|arm64) A=arm64;; *) echo "unsupported CPU $(uname -m)"; exit 1;; esac
+      echo "downloading cloudflared (official Cloudflare release)..."
+      curl -fsSL -o "$DIR/bin/cloudflared.tmp" \
+        "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$A" || { echo "download failed"; exit 1; }
+      chmod +x "$DIR/bin/cloudflared.tmp" && mv "$DIR/bin/cloudflared.tmp" "$DIR/bin/cloudflared"
+    fi
+    "$DIR/bin/cloudflared" --version
+    sudo tee /etc/systemd/system/quant-dashboard.service >/dev/null <<UNIT
+[Unit]
+Description=Read-only live dashboard (local only + Cloudflare tunnel)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=$(whoami)
+WorkingDirectory=$DIR
+ExecStart=$PY -m engine.dashboard.server
+Restart=always
+RestartSec=15
+Environment=PYTHONUNBUFFERED=1
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now quant-dashboard
+    sudo systemctl restart quant-dashboard
+    echo "waiting 25s for the tunnel..."
+    sleep 25
+    bash "$DIR/engine.sh" dashboard-status
+    ;;
+  dashboard-status)
+    echo "dashboard: $(systemctl is-active quant-dashboard 2>/dev/null)"
+    [ -f "$DIR/engine_data/dashboard_url" ] && echo "address: $(cat "$DIR/engine_data/dashboard_url") (the login link with the secret is on Telegram)"
+    sudo journalctl -u quant-dashboard -n 4 --no-pager -o cat 2>/dev/null | grep -v "#k="
+    ;;
+  dashboard-link)
+    "$PY" -m engine.dashboard.server resend
+    ;;
+  dashboard-newkey)
+    rm -f "$DIR/engine_data/dashboard_token" && sudo systemctl restart quant-dashboard
+    echo "new secret made: old links and logins stop working. The new link reaches Telegram in ~20s."
     ;;
   audit-verify)
     "$PY" -c "

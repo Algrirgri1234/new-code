@@ -77,8 +77,9 @@ def main() -> None:
                     r = json.loads(line)
                 except ValueError:
                     continue
-                if r.get("kind") == "execution" and float(r["data"].get("filled", 0)) > 0:
-                    rows.append(r["data"])
+                d = r.get("e") or {}
+                if r.get("kind") == "execution" and float(d.get("filled", 0) or 0) > 0:
+                    rows.append(d)
     rows = rows[-n:]
     print(f"{len(rows)} trades" if rows else "no trades yet")
     for d in rows:

@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f17">
+<meta name="robots" content="noindex,nofollow">
+<title>لوحة البوت</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand"><span id="dot" class="dot"></span><span>لوحة البوت</span></div>
+  <span class="badge paper">تجريبي · فلوس وهمية</span>
+</header>
+<main>
+  <section class="card hero">
+    <div class="label">رأس المال</div>
+    <div id="equity" class="big num">—</div>
+    <div class="sub"><span id="chg" class="num">—</span><span class="muted"> منذ البداية</span>
+      <span class="sep">·</span><span id="today" class="num">—</span><span class="muted"> اليوم</span></div>
+    <div id="chart" class="chart"></div>
+    <div class="row muted small"><span id="ddline"></span><span id="feesline" class="num"></span></div>
+  </section>
+
+  <section id="safety" class="chips"></section>
+
+  <section class="card">
+    <div class="head"><h2>المراكز المفتوحة</h2><span id="exposure" class="muted small"></span></div>
+    <div id="positions"></div>
+  </section>
+
+  <section class="card hidden" id="orders-card">
+    <div class="head"><h2>أوامر شغّالة</h2></div>
+    <div id="orders"></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>الأسواق</h2><span id="next" class="muted small"></span></div>
+    <div id="markets"></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>الصفقات</h2><span id="tcount" class="muted small"></span></div>
+    <div id="trades"></div>
+  </section>
+
+  <section class="card">
+    <div class="head"><h2>تغيّر القرارات</h2></div>
+    <div id="decisions"></div>
+  </section>
+
+  <footer id="foot" class="muted small"></footer>
+</main>
+<script src="/static/app.js"></script>
+</body>
+</html>
