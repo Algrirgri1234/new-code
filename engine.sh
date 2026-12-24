@@ -224,7 +224,7 @@ UNIT
     pgrep -f "engine.research" >/dev/null && echo "(still running)" || echo "(finished)"
     ;;
   set-tf)
-    case "$2" in 15m|1h|2h|4h|1d) ;; *) echo "timeframe must be one of 15m 1h 2h 4h 1d"; exit 1;; esac
+    case "$2" in 15m|1h|4h|1d) ;; *) echo "timeframe must be one of 15m 1h 4h 1d"; exit 1;; esac
     touch "$DIR/.env"
     grep -v "^ENGINE_TF=" "$DIR/.env" > "$DIR/.env.tmp"; echo "ENGINE_TF=$2" >> "$DIR/.env.tmp"; mv "$DIR/.env.tmp" "$DIR/.env"
     sudo systemctl restart quant-engine && echo "paper engine now on $2"
