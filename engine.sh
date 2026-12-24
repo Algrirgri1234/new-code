@@ -20,6 +20,7 @@
 #   bash engine.sh research-bg TF [args]   walk-forward on timeframe TF in the background (low priority)
 #   bash engine.sh research-show TF        its progress / result
 #   bash engine.sh set-tf TF       switch the paper engine to timeframe TF (writes .env, restarts it)
+#   bash engine.sh screen [args]   fast walk-forward screen (seconds to minutes), e.g. screen --tf 1h --years 2
 #   bash engine.sh dashboard-install   live web page (read-only) over an HTTPS tunnel; the link goes to Telegram
 #   bash engine.sh dashboard-status | dashboard-link (send the link again) | dashboard-newkey (new secret, old links die)
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -211,6 +212,10 @@ UNIT
     echo "cpu: $(nproc) x $(uname -m)"
     free -m | awk 'NR==2{print "ram: "$3" MB used of "$2" MB, available "$7" MB"}'
     uptime
+    ;;
+  screen)
+    pkill -f "engine.research " 2>/dev/null
+    nice -n 15 "$PY" -u -m engine.research_fast "${@:2}"
     ;;
   research-bg)
     TF="${2:-1h}"; shift 2
