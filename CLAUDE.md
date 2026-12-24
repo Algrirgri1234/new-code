@@ -32,10 +32,12 @@
   - `quant-dashboard`: read-only web page on 127.0.0.1, exposed through a Cloudflare quick tunnel; the secret
     login link goes only to his Telegram.
   - `perps-desk`: the old bot (paper, losing strategy, kept running).
-  - `autodeploy.timer`: **every 5 minutes the server fetches `main`, runs all tests in a separate checkout and
-    deploys only if they pass**, restarting only the services whose code changed, and reports to Telegram.
-    So **merging into `main` = deploying**. Work on a branch and open a PR; he merges it (or tells you to push to
-    `main`). `bash engine.sh rollback` returns to the previous version.
+  - `autodeploy.timer`: **written but NOT installed.** If the owner installs it himself
+    (`bash engine_deploy.sh autodeploy-install` from Cloud Shell), the server fetches `main` every 5 minutes, runs
+    all tests in a separate checkout, deploys only if they pass, restarts only the services whose code changed, and
+    reports to Telegram; then merging into `main` = deploying, and `bash engine.sh rollback` undoes the last one.
+    Until he does, deployment is manual (below). Either way: work on a branch and open a PR for him to merge,
+    unless he tells you to push to `main`.
 - The server is ~4-5x slower than a dev machine (full test suite ~60 s there) and RAM is tight: never run heavy jobs
   next to the services. Research there: `bash engine.sh screen ...` (fast) or `research-bg` with `WF_PROCS=1`.
 - Manual control from Oracle Cloud Shell: `cd new-code && bash engine_deploy.sh <engine.sh command>`
