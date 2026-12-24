@@ -33,11 +33,14 @@ def load_data(cfg, tf: str, years: float, names):
             print(f"  {name}: {len(bs)} candles from {time.strftime('%Y-%m-%d', time.gmtime(bs[0].t / 1000))}", flush=True)
     times = sorted({b.t + TF_MS[tf] for bs, _ in raw.values() for b in bs})
     idx = {t: i for i, t in enumerate(times)}
-    closes = {}
+    closes, vols = {}, {}
     for name, (bs, _) in raw.items():
         arr = [None] * len(times)
+        qv = [0.0] * len(times)
         for b in bs:
             arr[idx[b.t + TF_MS[tf]]] = b.c
+            qv[idx[b.t + TF_MS[tf]]] = b.v * b.c              # dollar volume, for the quiet-hours test
+        vols[name] = qv
         last = None
         first = next(i for i, x in enumerate(arr) if x is not None)
         for i in range(first, len(arr)):          # a missing candle repeats the last price (no fake return)
@@ -45,7 +48,7 @@ def load_data(cfg, tf: str, years: float, names):
                 arr[i] = last
             last = arr[i]
         closes[name] = arr
-    return {"syms": list(raw), "closes": closes, "times": times, "tf": tf,
+    return {"syms": list(raw), "closes": closes, "times": times, "tf": tf, "vols": vols,
             "sector": {n: s for n, (_, s) in raw.items()}}
 
 

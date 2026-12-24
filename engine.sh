@@ -21,6 +21,7 @@
 #   bash engine.sh research-show TF        its progress / result
 #   bash engine.sh set-tf TF       switch the paper engine to timeframe TF (writes .env, restarts it)
 #   bash engine.sh screen [args]   fast walk-forward screen (seconds to minutes), e.g. screen --tf 1h --years 2
+#   bash engine.sh ideas [args]    test trade-quality ideas + the ML filter against the strategy, e.g. ideas --tf 1h
 #   bash engine.sh apply NAME      apply engine_data/recommended_NAME.env (from screen) to the paper engine, restart
 #   bash engine.sh set-budget 100 ["ZEC:50,BTC:150"]   each coin trades a fixed dollar amount (paper engine restarts)
 #   bash engine.sh set-budget off                     back to volatility-based sizing
@@ -221,6 +222,11 @@ UNIT
   screen)
     pkill -f "engine.research " 2>/dev/null
     nice -n 15 "$PY" -u -m engine.research_fast "${@:2}"
+    ;;
+  ideas)
+    "$PY" -c "import lightgbm" 2>/dev/null || "$PY" -m pip install -q lightgbm || exit 1
+    pkill -f "engine.research " 2>/dev/null
+    nice -n 15 "$PY" -u -m engine.research_ideas "${@:2}"
     ;;
   set-budget)
     [ -n "${2:-}" ] || { echo "usage: set-budget 100 [\"ZEC:50,BTC:150\"] | set-budget off"; exit 1; }

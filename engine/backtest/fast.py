@@ -149,15 +149,54 @@ def avg_corr(rets: Dict[str, list], lo: int, hi: int) -> float:
 
 
 def simulate(data: dict, p: dict, risk: dict, betas: Dict[str, float], lo: int, hi: int, warm: int,
-             cost_bps: float, rho: float) -> dict:
-    """Portfolio from bar lo to hi (decisions at closes, positions earn the next bar's return)."""
+             cost_bps: float, rho: float, hooks: Optional[dict] = None) -> dict:
+    """Portfolio from bar lo to hi (decisions at closes, positions earn the next bar's return).
+
+    Every trade of the strategy (signal on -> signal off or flipped) is logged with its price return after
+    round-trip costs. Optional `hooks` test trade-quality ideas without touching the signal rules:
+      quiet:    list of bools per bar - no new entries on those bars; the entry waits for the first bar after
+      gate:     callable(sym, i, direction) -> bool - False skips that whole trade (e.g. an ML filter)
+      mgmt:     {"r_mult", "scale_at", "scale_frac", "stop", "be_bps"} - R = r_mult x horizon volatility at entry;
+                optional stop at -1R, keep only scale_frac after +scale_at R, then exit at entry + be_bps
+                (checked on bar closes only: no intrabar fills)
+      throttle: {"n", "min_win" or "min_pf", "factor", "history"?} - when the last n closed trades (history =
+                returns of trades closed before lo) are below the bar, every position is multiplied by factor
+                until they recover
+    With no hooks the positions are exactly the strategy's."""
+    hooks = hooks or {}
+    quiet, gate, mgmt, thr = hooks.get("quiet"), hooks.get("gate"), hooks.get("mgmt"), hooks.get("throttle")
     syms, closes, feats, sector = data["syms"], data["closes"], data["feats"][tuple(p["lookbacks"])], data["sector"]
     bpy = BARS_PER_YEAR[data["tf"]]
     hy = p["horizon"] / bpy
     w = {s: 0.0 for s in syms}
     prev = {s: 0 for s in syms}
+    tr: Dict[str, Optional[dict]] = {s: None for s in syms}
+    log: List[dict] = []
     eq, curve, cost_paid, turnover, n_trades = 1.0, [], 0.0, 0.0, 0
     rt_cost = 2 * cost_bps
+
+    def close_trade(s: str, t: dict, i: int) -> None:
+        if t["i0"] is None or t["veto"] or t.get("i1") is not None:
+            return
+        px0, px1 = t["px0"], closes[s][i]
+        r_end = t["dir"] * (px1 / px0 - 1)
+        ret = (1 - t["frac"]) * t["r_scale"] + t["frac"] * r_end if t["scaled"] else r_end
+        t["i1"] = i
+        log.append({"sym": s, "i0": t["i0"], "i1": i, "dir": t["dir"], "ret": ret - rt_cost / 1e4})
+
+    def throttled() -> bool:
+        if not thr:
+            return False
+        last = (list(thr.get("history", [])) + [x["ret"] for x in log])[-thr["n"]:]
+        if len(last) < thr["n"]:
+            return False
+        if "min_win" in thr and sum(1 for x in last if x > 0) / len(last) < thr["min_win"]:
+            return True
+        if "min_pf" in thr:
+            gain, loss = sum(x for x in last if x > 0), -sum(x for x in last if x < 0)
+            return (gain / loss if loss > 0 else 9.9) < thr["min_pf"]
+        return False
+
     for i in range(max(lo, warm), hi - 1):
         target = {}
         for s in syms:
@@ -167,18 +206,53 @@ def simulate(data: dict, p: dict, risk: dict, betas: Dict[str, float], lo: int, 
                 continue
             d, st, cf, edge = decide(feats[s], i, p, max(betas.get(s, 0.0), 0.0), rt_cost, prev[s])
             prev[s] = d
-            if d == 0:
+            t = tr[s]
+            if t is not None and d != t["dir"]:              # the strategy left or flipped: the trade ends here
+                close_trade(s, t, i)
+                t = tr[s] = None
+            if d != 0 and t is None:                          # a new trade signal
+                t = tr[s] = {"dir": d, "i0": None, "px0": None, "R": 0.0, "frac": 1.0, "scaled": False,
+                             "r_scale": 0.0, "veto": bool(gate) and not gate(s, i, d)}
+            mult = 1.0
+            if t is not None and not t["veto"]:
+                if t.get("i1") is not None:                   # stopped or break-even exit: flat until a new signal
+                    mult = 0.0
+                elif t["i0"] is None:
+                    if quiet is not None and quiet[i]:
+                        mult = 0.0                            # wait for the first bar outside the quiet time
+                    else:
+                        t["i0"], t["px0"] = i, c[i]
+                        if mgmt:
+                            t["R"] = mgmt["r_mult"] * feats[s]["vol"][i] * p["horizon"] ** 0.5 * c[i]
+                elif mgmt:
+                    move = t["dir"] * (c[i] - t["px0"])
+                    if not t["scaled"]:
+                        if mgmt.get("stop") and move <= -t["R"]:
+                            close_trade(s, t, i)
+                            mult = 0.0
+                        elif move >= mgmt["scale_at"] * t["R"]:
+                            t["scaled"], t["frac"] = True, mgmt["scale_frac"]
+                            t["r_scale"] = t["dir"] * (c[i] / t["px0"] - 1)
+                    elif move <= t["px0"] * mgmt["be_bps"] / 1e4:
+                        close_trade(s, t, i)
+                        mult = 0.0
+                mult = mult * t["frac"] if mult else 0.0
+            elif t is not None:
+                mult = 0.0
+            if d == 0 or mult == 0.0:
                 target[s] = 0.0
                 continue
             if "fixed_w" in risk:                       # fixed dollars per coin: direction from the strategy only
-                target[s] = d * risk["fixed_w"]
+                target[s] = d * risk["fixed_w"] * mult
                 continue
             va = feats[s]["vol"][i] * math.sqrt(bpy)
             raw = d * st * cf
             vt = abs(raw) * risk["target_vol"] / va
             var_h = va * va * hy
             kelly = min(risk["kelly_fraction"] * (edge / 1e4) / var_h, risk["kelly_cap"]) if edge > 0 else 0.0
-            target[s] = (min(vt, kelly) if kelly > 0 else 0.0) * d
+            target[s] = (min(vt, kelly) if kelly > 0 else 0.0) * d * mult
+        if throttled():
+            target = {s: x * thr["factor"] for s, x in target.items()}
         vols = {s: feats[s]["vol"][i] * math.sqrt(bpy) for s in syms if feats[s]["vol"][i]}
         act = [s for s in syms if target[s] and s in vols]
         var = sum(target[a] * target[b] * vols[a] * vols[b] * (1.0 if a == b else rho) for a in act for b in act)
@@ -210,7 +284,7 @@ def simulate(data: dict, p: dict, risk: dict, betas: Dict[str, float], lo: int, 
         eq *= (1 + ret - cost)
         cost_paid += cost
         curve.append((data["times"][i + 1], eq))
-    return {"curve": curve, "cost": cost_paid, "turnover": turnover, "trades": n_trades}
+    return {"curve": curve, "cost": cost_paid, "turnover": turnover, "trades": n_trades, "log": log}
 
 
 def stats(curve: List[Tuple[int, float]], tf: str, years: float) -> dict:
