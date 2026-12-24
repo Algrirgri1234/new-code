@@ -152,23 +152,7 @@ UNIT
     nice -n 10 "$PY" -m engine.research_micro --days "${2:-3}"
     ;;
   trades)
-    "$PY" -c "
-import glob, json, time
-rows = []
-for p in sorted(glob.glob('$DIR/engine_data/audit/audit-*.jsonl')):
-    for line in open(p):
-        try:
-            r = json.loads(line)
-        except ValueError:
-            continue
-        if r.get('kind') == 'execution' and float(r['data'].get('filled', 0)) > 0:
-            rows.append(r['data'])
-rows = rows[-int('${2:-20}'):]
-print(f'{len(rows)} trades' if rows else 'no trades yet')
-for d in rows:
-    print(time.strftime('%m-%d %H:%M', time.gmtime(d['t'] / 1000)), d['side'], d['symbol'], d['filled'],
-          '@', round(float(d['avg_px']), 6), f"slip {d['shortfall_bps']:+.1f}bps", f"fees {d['fees_bps']:.1f}bps")
-"
+    "$PY" -m engine.obs.trades "${2:-20}"
     ;;
   audit-verify)
     "$PY" -c "

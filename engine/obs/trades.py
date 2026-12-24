@@ -58,3 +58,33 @@ class TradeNotifier:
                 f"تنفّذ {100 * r.fill_ratio:.0f}% · طريقة التنفيذ {r.algo}\n"
                 f"المركز الآن: {pos:+g} {r.symbol} · رأس المال ${self.equity():,.2f}")
         self._send(text, f"exec-{r.intent_id}", r.t)
+
+
+def main() -> None:
+    """bash engine.sh trades [n]: the last n paper trades from the audit log."""
+    import glob
+    import json
+    import os
+    import sys
+    import time
+    from ..config import ROOT
+    n = int(sys.argv[1]) if len(sys.argv) > 1 else 20
+    rows = []
+    for p in sorted(glob.glob(os.path.join(ROOT, "engine_data", "audit", "audit-*.jsonl"))):
+        with open(p) as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                except ValueError:
+                    continue
+                if r.get("kind") == "execution" and float(r["data"].get("filled", 0)) > 0:
+                    rows.append(r["data"])
+    rows = rows[-n:]
+    print(f"{len(rows)} trades" if rows else "no trades yet")
+    for d in rows:
+        print(time.strftime("%m-%d %H:%M", time.gmtime(d["t"] / 1000)), d["side"], d["symbol"], d["filled"], "@",
+              _px(float(d["avg_px"])), f"slip {d['shortfall_bps']:+.1f}bps", f"fees {d['fees_bps']:.1f}bps")
+
+
+if __name__ == "__main__":
+    main()
