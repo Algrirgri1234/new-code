@@ -57,6 +57,8 @@ def main() -> None:
     ap.add_argument("--test", type=int, default=90)
     ap.add_argument("--scale", type=int, default=1, help="multiply the strategy's bar windows")
     ap.add_argument("--cost", type=float, default=6.5, help="bps paid per side on every position change")
+    ap.add_argument("--fixed-usd", type=float, default=0.0, help="fixed dollars per coin instead of vol targeting")
+    ap.add_argument("--equity", type=float, default=1000.0, help="account size for --fixed-usd")
     args = ap.parse_args()
     cfg = load()
     st, r = cfg.strategy, cfg.risk
@@ -78,6 +80,9 @@ def main() -> None:
     risk = {"target_vol": r.target_vol, "kelly_fraction": r.kelly_fraction, "kelly_cap": r.kelly_cap,
             "max_asset": r.max_asset_frac, "max_sector": r.max_sector_frac, "max_gross": r.max_gross,
             "band": r.rebalance_band, "min_trade": r.min_trade_frac, "resize_every": r.resize_every_bars * k}
+    if args.fixed_usd > 0:
+        risk["fixed_w"] = args.fixed_usd / args.equity
+        print(f"sizing: fixed ${args.fixed_usd:g} per coin on a ${args.equity:g} account", flush=True)
     times = data["times"]
     step = TF_MS[args.tf]
     warm = (st.warmup_bars + 50) * k
@@ -144,12 +149,15 @@ def main() -> None:
     lines = [f"ENGINE_TF={args.tf}", f"ENGINE_STRATEGY_ER_MIN={best['er_min']}",
              "ENGINE_STRATEGY_LOOKBACKS=" + ",".join(str(x) for x in best["lookbacks"]),
              f"ENGINE_STRATEGY_EDGE_BETA={max(best_beta, 0.0):.4f}"]
+    if args.fixed_usd > 0:
+        lines += ["ENGINE_RISK_SIZING=fixed_usd", f"ENGINE_RISK_COIN_BUDGET_USD={args.fixed_usd:g}"]
     if k > 1:
         lines += [f"ENGINE_STRATEGY_ER_WINDOW={st.er_window * k}", f"ENGINE_STRATEGY_HORIZON_BARS={st.horizon_bars * k}",
                   f"ENGINE_STRATEGY_VOL_HALFLIFE={st.vol_halflife * k}", f"ENGINE_STRATEGY_VOL_PCT_WINDOW={st.vol_pct_window * k}",
                   f"ENGINE_STRATEGY_WARMUP_BARS={st.warmup_bars * k}", f"ENGINE_RISK_RESIZE_EVERY_BARS={r.resize_every_bars * k}",
                   f"ENGINE_RISK_CORR_WINDOW={r.corr_window * k}"]
-    out = os.path.join(cfg.data_dir, f"recommended_{args.tf}{'' if k == 1 else f'_x{k}'}.env")
+    out = os.path.join(cfg.data_dir, f"recommended_{args.tf}{'' if k == 1 else f'_x{k}'}"
+                                     f"{'' if not args.fixed_usd else f'_fixed{args.fixed_usd:g}'}.env")
     os.makedirs(cfg.data_dir, exist_ok=True)
     with open(out, "w") as fh:
         fh.write("\n".join(lines) + "\n")

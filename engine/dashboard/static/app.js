@@ -160,6 +160,7 @@
                 m.spread_bps !== null && m.spread_bps !== undefined ? el("span", "", "سبريد ") : null,
                 m.spread_bps !== null && m.spread_bps !== undefined ? num(m.spread_bps.toFixed(2) + "bps") : null,
                 m.confidence ? el("span", "", " · ثقة " + Math.round(100 * m.confidence) + "%") : null,
+                m.budget ? el("span", "", " · ميزانية ") : null, m.budget ? num(money(m.budget)) : null,
                 m.reason ? el("div", "", m.reason) : null));
         mk.appendChild(it);
       });

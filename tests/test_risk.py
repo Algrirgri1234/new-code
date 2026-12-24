@@ -123,3 +123,25 @@ def test_order_rate_limit():
     s, _ = build(max_orders_per_min=3)
     ok = [s.risk.check(intent(qty=1, iid=f"r{i}")).approved for i in range(5)]
     assert ok == [True, True, True, False, False]
+
+
+def test_fixed_dollars_per_coin():
+    import pytest as _pt
+    from engine.config import ConfigError, load, parse_budgets
+    from engine.core.events import Signal
+    c = load({"ENGINE_RISK_SIZING": "fixed_usd", "ENGINE_RISK_COIN_BUDGET_USD": "100",
+              "ENGINE_RISK_COIN_BUDGETS": "ZEC:50"})
+    assert parse_budgets(c.risk.coin_budgets) == {"ZEC": 50.0}
+    for bad in ({"ENGINE_RISK_SIZING": "martingale"}, {"ENGINE_RISK_COIN_BUDGETS": "DOGE:100"},
+                {"ENGINE_RISK_COIN_BUDGETS": "BTC:-5"}, {"ENGINE_RISK_COIN_BUDGETS": "BTC=5"}):
+        with _pt.raises(ConfigError):
+            load(bad)
+    s, clock = build()
+    s.cfg.risk.sizing, s.cfg.risk.coin_budget_usd, s.cfg.risk.coin_budgets = "fixed_usd", 100.0, "ETH:50"
+    eq = s.pf.equity()
+    for sym, d in (("BTC", 1), ("ETH", -1)):
+        s.portfolio.signals[sym] = Signal(sym, T0, "trend", d, 0.3, 0.4, 3_600_000, 25.0, "TRENDING")
+    w = s.portfolio.target_weights()
+    assert w["BTC"] * eq == _pt.approx(100.0) and w["ETH"] * eq == _pt.approx(-50.0)   # strength doesn't scale it
+    s.portfolio.signals["BTC"] = Signal("BTC", T0, "trend", 0, 0.0, 0.0, 3_600_000, 0.0, "MEAN_REVERTING")
+    assert s.portfolio.target_weights()["BTC"] == 0.0

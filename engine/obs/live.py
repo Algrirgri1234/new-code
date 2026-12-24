@@ -35,7 +35,8 @@ def snapshot(system, cfg, now: int, connected: bool, halt: Optional[dict]) -> di
                         "view": sig.direction.value if sig else None, "regime": sig.regime if sig else None,
                         "confidence": sig.confidence if sig else None,
                         "edge_bps": sig.expected_edge_bps if sig else None, "reason": sig.reason if sig else "",
-                        "signal_t": sig.t if sig else None})
+                        "signal_t": sig.t if sig else None,
+                        "budget": system.portfolio.budget(s) if cfg.risk.sizing == "fixed_usd" else None})
     step = TF_MS[cfg.strategy.tf]
     return {"t": now, "mode": cfg.mode, "start_equity": cfg.equity, "equity": pf.equity(), "cash": float(pf.cash),
             "fees": float(pf.fees_total), "funding": float(pf.funding_total),

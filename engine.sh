@@ -22,6 +22,8 @@
 #   bash engine.sh set-tf TF       switch the paper engine to timeframe TF (writes .env, restarts it)
 #   bash engine.sh screen [args]   fast walk-forward screen (seconds to minutes), e.g. screen --tf 1h --years 2
 #   bash engine.sh apply NAME      apply engine_data/recommended_NAME.env (from screen) to the paper engine, restart
+#   bash engine.sh set-budget 100 ["ZEC:50,BTC:150"]   each coin trades a fixed dollar amount (paper engine restarts)
+#   bash engine.sh set-budget off                     back to volatility-based sizing
 #   bash engine.sh autodeploy-install   every 5 min: new commits on main are tested, then deployed (Telegram reports)
 #   bash engine.sh autodeploy-remove | autodeploy-status | rollback (back to the version before the last auto-deploy)
 #   bash engine.sh dashboard-install   live web page (read-only) over an HTTPS tunnel; the link goes to Telegram
@@ -219,6 +221,21 @@ UNIT
   screen)
     pkill -f "engine.research " 2>/dev/null
     nice -n 15 "$PY" -u -m engine.research_fast "${@:2}"
+    ;;
+  set-budget)
+    [ -n "${2:-}" ] || { echo "usage: set-budget 100 [\"ZEC:50,BTC:150\"] | set-budget off"; exit 1; }
+    touch "$DIR/.env"; cp "$DIR/.env" "$DIR/.env.bak"
+    grep -Ev "^ENGINE_RISK_(SIZING|COIN_BUDGET_USD|COIN_BUDGETS)=" "$DIR/.env" > "$DIR/.env.tmp"
+    if [ "$2" = "off" ]; then
+      echo "ENGINE_RISK_SIZING=vol_target" >> "$DIR/.env.tmp"
+    else
+      { echo "ENGINE_RISK_SIZING=fixed_usd"; echo "ENGINE_RISK_COIN_BUDGET_USD=$2"; echo "ENGINE_RISK_COIN_BUDGETS=${3:-}"; } >> "$DIR/.env.tmp"
+    fi
+    if ! "$PY" -c "from dotenv import dotenv_values; import os; os.environ.update({k: v for k, v in dotenv_values('$DIR/.env.tmp').items() if v is not None}); from engine.config import load, parse_budgets; r = load().risk; print('sizing:', r.sizing, r.coin_budget_usd if r.sizing == 'fixed_usd' else '', parse_budgets(r.coin_budgets) or '')"; then
+      rm -f "$DIR/.env.tmp"; echo "settings refused - nothing changed"; exit 1
+    fi
+    mv "$DIR/.env.tmp" "$DIR/.env"
+    sudo systemctl restart quant-engine && echo "paper engine restarted (old settings in .env.bak)"
     ;;
   apply)
     F="$DIR/engine_data/recommended_${2:-1h}.env"

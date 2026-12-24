@@ -170,6 +170,9 @@ def simulate(data: dict, p: dict, risk: dict, betas: Dict[str, float], lo: int, 
             if d == 0:
                 target[s] = 0.0
                 continue
+            if "fixed_w" in risk:                       # fixed dollars per coin: direction from the strategy only
+                target[s] = d * risk["fixed_w"]
+                continue
             va = feats[s]["vol"][i] * math.sqrt(bpy)
             raw = d * st * cf
             vt = abs(raw) * risk["target_vol"] / va
@@ -180,7 +183,7 @@ def simulate(data: dict, p: dict, risk: dict, betas: Dict[str, float], lo: int, 
         act = [s for s in syms if target[s] and s in vols]
         var = sum(target[a] * target[b] * vols[a] * vols[b] * (1.0 if a == b else rho) for a in act for b in act)
         pv = math.sqrt(max(var, 0.0))
-        k = risk["target_vol"] / pv if pv > risk["target_vol"] else 1.0
+        k = risk["target_vol"] / pv if pv > risk["target_vol"] and "fixed_w" not in risk else 1.0
         for s in syms:
             target[s] = max(-risk["max_asset"], min(risk["max_asset"], target[s] * k))
         gross_sec: Dict[str, float] = {}

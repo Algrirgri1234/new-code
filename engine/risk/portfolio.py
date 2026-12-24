@@ -62,10 +62,24 @@ class PortfolioConstructor:
                     corr[(a, b)] = c
         return vols, corr
 
+    def budget(self, symbol: str) -> float:
+        """fixed_usd sizing: the dollar amount this coin trades with."""
+        from ..config import parse_budgets
+        return parse_budgets(self.cfg.risk.coin_budgets).get(symbol, self.cfg.risk.coin_budget_usd)
+
     def target_weights(self) -> Dict[str, float]:
-        """notional / equity per symbol, after vol targeting, Kelly cap, correlation scaling and caps."""
+        """notional / equity per symbol, after vol targeting, Kelly cap, correlation scaling and caps.
+        With sizing = fixed_usd: each coin the strategy wants to hold gets exactly its dollar budget (long or short),
+        and the risk engine's caps still apply on top."""
         r = self.cfg.risk
         syms = sorted(self.signals)
+        if r.sizing == "fixed_usd":
+            eq = self.pf.equity()
+            out = {}
+            for s in syms:
+                sig, b = self.signals[s], self.budget(s)
+                out[s] = 0.0 if sig.sign == 0 or s not in self.inst or eq <= 0 or b <= 0 else sig.sign * b / eq
+            return out
         vols, corr = self._vols_and_corr(syms)
         horizon_years = {s: sig.horizon_ms / (365 * 86_400_000) for s, sig in self.signals.items()}
         w: Dict[str, float] = {}

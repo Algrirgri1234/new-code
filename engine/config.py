@@ -90,6 +90,9 @@ class RiskCfg:
     loss_pause_h: float = 6.0                  # how long that pause lasts
     heartbeat_timeout_s: float = 90.0          # engine silent this long: watchdog cancels every open order
     disconnect_cancel_s: float = 15.0          # market data down this long: the engine cancels its open orders
+    sizing: str = "vol_target"                 # vol_target | fixed_usd (each coin trades a fixed dollar amount)
+    coin_budget_usd: float = 100.0             # fixed_usd: position size per coin, in dollars of notional
+    coin_budgets: str = ""                     # fixed_usd: per-coin overrides, e.g. "BTC:150,ZEC:50"
     max_corr_same_dir: int = 0                 # 0 = off; else at most this many same-direction positions among
                                                # assets correlated above corr_threshold (e.g. SOL, NEAR)
     rebalance_band: float = 0.40               # trade only if the target moved >40% of the current size
@@ -173,6 +176,7 @@ RANGES = {
     ("risk", "loss_window_trades"): (2, 1000), ("risk", "min_win_rate"): (0.0, 1.0),
     ("risk", "loss_pause_h"): (0.0, 720.0), ("risk", "heartbeat_timeout_s"): (10.0, 3600.0),
     ("risk", "disconnect_cancel_s"): (1.0, 3600.0), ("risk", "max_corr_same_dir"): (0, 50),
+    ("risk", "coin_budget_usd"): (0.0, 1e7),
     ("exec", "maker_fee_bps"): (-5.0, 50.0), ("exec", "taker_fee_bps"): (0.0, 50.0),
     ("exec", "slippage_bps"): (0.0, 200.0), ("exec", "impact_bps_per_depth"): (0.0, 500.0),
     ("exec", "latency_ms"): (0, 60_000), ("exec", "passive_timeout_s"): (1.0, 3600.0),
@@ -216,6 +220,27 @@ def _cast(raw: str, current, name: str):
     return v
 
 
+def parse_budgets(text: str) -> Dict[str, float]:
+    """"BTC:150, ZEC:50" -> {"BTC": 150.0, "ZEC": 50.0}. Unknown market, bad number or negative amount -> ValueError."""
+    out: Dict[str, float] = {}
+    for part in (text or "").split(","):
+        part = part.strip()
+        if not part:
+            continue
+        name, sep, amount = part.partition(":")
+        name = name.strip().upper()
+        if not sep or name not in MARKETS:
+            raise ValueError(f"{part!r}: expected MARKET:dollars with a known market")
+        try:
+            v = float(amount)
+        except ValueError:
+            raise ValueError(f"{part!r}: {amount!r} is not a number") from None
+        if not 0 <= v <= 1e7 or v != v:
+            raise ValueError(f"{part!r}: amount out of range")
+        out[name] = v
+    return out
+
+
 def validate(c: EngineCfg) -> EngineCfg:
     """Every problem at once, so one restart fixes them all."""
     errs = []
@@ -230,6 +255,12 @@ def validate(c: EngineCfg) -> EngineCfg:
     lb = c.strategy.lookbacks
     if not lb or any(x < 1 for x in lb) or lb != sorted(set(lb)):
         errs.append(f"strategy.lookbacks={lb}: positive, increasing, no repeats")
+    if c.risk.sizing not in ("vol_target", "fixed_usd"):
+        errs.append(f"risk.sizing={c.risk.sizing!r}: vol_target or fixed_usd")
+    try:
+        parse_budgets(c.risk.coin_budgets)
+    except ValueError as e:
+        errs.append(f"risk.coin_budgets: {e}")
     if c.exec.large_order_algo not in ("twap", "iceberg"):
         errs.append(f"exec.large_order_algo={c.exec.large_order_algo!r}: twap or iceberg")
     for (sec, name), (lo, hi) in RANGES.items():
