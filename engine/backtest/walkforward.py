@@ -62,7 +62,7 @@ def _map(fn, items):
     """Run the settings of one window in parallel (fork shares the data without copying it)."""
     import multiprocessing as mp
     import os
-    n = min(len(items), os.cpu_count() or 1)
+    n = min(len(items), int(os.getenv("WF_PROCS", "0")) or os.cpu_count() or 1)
     if n <= 1:
         return [fn(x) for x in items]
     try:

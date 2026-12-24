@@ -16,6 +16,10 @@
 #   bash engine.sh micro [days]    does order-book imbalance beat the fees? (on our recorded data)
 #   bash engine.sh audit-verify    check that no audit line was edited or removed
 #   bash engine.sh trades [n]      the last n paper trades (default 20)
+#   bash engine.sh info            CPU, memory, uptime of the server
+#   bash engine.sh research-bg TF [args]   walk-forward on timeframe TF in the background (low priority)
+#   bash engine.sh research-show TF        its progress / result
+#   bash engine.sh set-tf TF       switch the paper engine to timeframe TF (writes .env, restarts it)
 #   bash engine.sh dashboard-install   live web page (read-only) over an HTTPS tunnel; the link goes to Telegram
 #   bash engine.sh dashboard-status | dashboard-link (send the link again) | dashboard-newkey (new secret, old links die)
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -202,6 +206,28 @@ UNIT
   dashboard-newkey)
     rm -f "$DIR/engine_data/dashboard_token" && sudo systemctl restart quant-dashboard
     echo "new secret made: old links and logins stop working. The new link reaches Telegram in ~20s."
+    ;;
+  info)
+    echo "cpu: $(nproc) x $(uname -m)"
+    free -m | awk 'NR==2{print "ram: "$3" MB used of "$2" MB, available "$7" MB"}'
+    uptime
+    ;;
+  research-bg)
+    TF="${2:-1h}"; shift 2
+    pkill -f "engine.research" 2>/dev/null
+    ENGINE_TF="$TF" WF_PROCS="${WF_PROCS:-1}" nohup nice -n 19 "$PY" -u -m engine.research "$@" \
+      > "$DIR/research-$TF.txt" 2>&1 < /dev/null &
+    echo "started $TF in the background. progress: bash engine.sh research-show $TF"
+    ;;
+  research-show)
+    tail -n "${3:-30}" "$DIR/research-${2:-1h}.txt" 2>/dev/null || echo "no results yet"
+    pgrep -f "engine.research" >/dev/null && echo "(still running)" || echo "(finished)"
+    ;;
+  set-tf)
+    case "$2" in 15m|1h|2h|4h|1d) ;; *) echo "timeframe must be one of 15m 1h 2h 4h 1d"; exit 1;; esac
+    touch "$DIR/.env"
+    grep -v "^ENGINE_TF=" "$DIR/.env" > "$DIR/.env.tmp"; echo "ENGINE_TF=$2" >> "$DIR/.env.tmp"; mv "$DIR/.env.tmp" "$DIR/.env"
+    sudo systemctl restart quant-engine && echo "paper engine now on $2"
     ;;
   audit-verify)
     "$PY" -c "
