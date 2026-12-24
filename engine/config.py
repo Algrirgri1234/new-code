@@ -90,6 +90,8 @@ class RiskCfg:
     loss_pause_h: float = 6.0                  # how long that pause lasts
     heartbeat_timeout_s: float = 90.0          # engine silent this long: watchdog cancels every open order
     disconnect_cancel_s: float = 15.0          # market data down this long: the engine cancels its open orders
+    max_corr_same_dir: int = 0                 # 0 = off; else at most this many same-direction positions among
+                                               # assets correlated above corr_threshold (e.g. SOL, NEAR)
     rebalance_band: float = 0.40               # trade only if the target moved >40% of the current size
     min_trade_frac: float = 0.02               # and by at least 2% of equity
     resize_every_bars: int = 6                 # size changes (not entries/exits/flips) only once a day on 4h bars
@@ -170,7 +172,7 @@ RANGES = {
     ("risk", "day_start_hour_utc"): (0, 23), ("risk", "max_consecutive_losses"): (1, 100),
     ("risk", "loss_window_trades"): (2, 1000), ("risk", "min_win_rate"): (0.0, 1.0),
     ("risk", "loss_pause_h"): (0.0, 720.0), ("risk", "heartbeat_timeout_s"): (10.0, 3600.0),
-    ("risk", "disconnect_cancel_s"): (1.0, 3600.0),
+    ("risk", "disconnect_cancel_s"): (1.0, 3600.0), ("risk", "max_corr_same_dir"): (0, 50),
     ("exec", "maker_fee_bps"): (-5.0, 50.0), ("exec", "taker_fee_bps"): (0.0, 50.0),
     ("exec", "slippage_bps"): (0.0, 200.0), ("exec", "impact_bps_per_depth"): (0.0, 500.0),
     ("exec", "latency_ms"): (0, 60_000), ("exec", "passive_timeout_s"): (1.0, 3600.0),

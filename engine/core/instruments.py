@@ -48,6 +48,7 @@ class Instrument:
     sector: str = "crypto"
     venue_rule: str = ""             # "hyperliquid": 5 significant figures, max (6 - szDecimals) decimals
     sz_decimals: Optional[int] = None
+    market: str = "futures"          # "futures" | "spot": separate pause switches, balances and risk settings
 
     def lot(self) -> Decimal:
         return Decimal(1).scaleb(-self.sz_decimals) if self.sz_decimals is not None else D(self.lot_size)

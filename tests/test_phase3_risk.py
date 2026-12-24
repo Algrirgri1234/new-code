@@ -157,3 +157,17 @@ def test_monte_carlo_spreads_and_flags_a_coin_flip():
         pytest.approx([102 / 101 - 1, 99.96 / 102 - 1])
     c = stressed(cfg())
     assert c.exec.taker_fee_bps == 2 * cfg().exec.taker_fee_bps and c.exec.latency_ms == 4 * cfg().exec.latency_ms
+
+
+def test_correlated_same_direction_count_limit():
+    from helpers import make_bars
+    s, clock = build(max_corr_same_dir=1, max_asset_frac=5, max_sector_frac=5, max_gross=5, max_corr_cluster=5)
+    for sym in ("BTC", "ETH"):                                    # identical paths: correlation 1
+        for b in make_bars(sym, 200, start=T0 - 200 * 14_400_000, seed=1):
+            s.view.add(b)
+    s.pf.apply_fill(Fill("x", "BTC", Side.BUY, 1, 100, 0, "taker", T0))
+    d = s.risk.check(intent("ETH", Side.BUY, 1))
+    assert not d.approved and "correlated" in d.reasons[0]
+    assert s.risk.check(intent("ETH", Side.SELL, 1)).approved      # the other direction is not stacking
+    s.cfg.risk.max_corr_same_dir = 0                                # off (default): only the size caps apply
+    assert s.risk.check(intent("ETH", Side.BUY, 1)).approved

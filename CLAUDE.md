@@ -1,4 +1,4 @@
-# CLAUDE.md — project brief for Claude Code
+# CLAUDE.md — project brief (read by Claude in any session on this repo)
 
 ## The owner and how to talk to him
 - Saudi Arabic speaker, mostly on his phone. **Always reply in Arabic (Saudi dialect is fine), never in English.**
@@ -36,8 +36,9 @@
     (`bash engine_deploy.sh autodeploy-install` from Cloud Shell), the server fetches `main` every 5 minutes, runs
     all tests in a separate checkout, deploys only if they pass, restarts only the services whose code changed, and
     reports to Telegram; then merging into `main` = deploying, and `bash engine.sh rollback` undoes the last one.
-    Until he does, deployment is manual (below). Either way: work on a branch and open a PR for him to merge,
-    unless he tells you to push to `main`.
+    Until he does, deployment is manual (below). He chose to keep working in his Claude chat, where the agreed
+    flow is: tests pass -> commit to `main` -> deploy from Cloud Shell. In other environments (e.g. Claude Code
+    cloud sessions), work on a branch and open a PR unless he says otherwise.
 - The server is ~4-5x slower than a dev machine (full test suite ~60 s there) and RAM is tight: never run heavy jobs
   next to the services. Research there: `bash engine.sh screen ...` (fast) or `research-bg` with `WF_PROCS=1`.
 - Manual control from Oracle Cloud Shell: `cd new-code && bash engine_deploy.sh <engine.sh command>`

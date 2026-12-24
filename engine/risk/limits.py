@@ -37,8 +37,10 @@ def walk_book(levels, qty: float):
 class RiskEngine:
     def __init__(self, cfg: EngineCfg, bus: EventBus, pf: Portfolio, instruments: Dict[str, Instrument],
                  view: HistoryView, now: Callable[[], int], approve: Callable[[OrderIntent, float], None],
-                 record: Optional[Callable[[str, dict], None]] = None):
+                 record: Optional[Callable[[str, dict], None]] = None,
+                 paused: Optional[Callable[[str], str]] = None):
         self.cfg, self.bus, self.pf, self.inst, self.view, self.now = cfg, bus, pf, instruments, view, now
+        self.paused = paused or (lambda market: "")   # owner's pause switch per market type (Telegram)
         self.approve = approve                     # -> OMS.submit
         self.record = record or (lambda kind, data: None)
         self.books: Dict[str, Book] = {}
@@ -126,6 +128,10 @@ class RiskEngine:
         if self.state["kill"] and not reduces:
             reasons.append(f"kill switch active ({self.state['kill']})")
             return dec(False)
+        why_paused = self.paused(inst.market)
+        if why_paused and not reduces:
+            reasons.append(f"{inst.market} paused by the owner ({why_paused})")
+            return dec(False)
         age = (now - self.last_data.get(sym, 0)) / 1000
         if age > r.stale_after_s and not reduces:
             reasons.append(f"market data stale ({age:.0f}s old)")
@@ -191,7 +197,13 @@ class RiskEngine:
             if qty * px > room + 1e-9:
                 reasons.append(f"net exposure cap {r.max_net:.1f}x")
                 qty = max(0.0, room / px)
-            # 5) correlated, same-direction exposure
+            # 5) correlated, same-direction exposure: count first (if set), then size
+            if r.max_corr_same_dir and not cur:
+                peers = self._correlated_peers(sym, sign)
+                if len(peers) >= r.max_corr_same_dir:
+                    reasons.append(f"already {len(peers)} same-direction position(s) in correlated assets "
+                                   f"({', '.join(peers)}), limit {r.max_corr_same_dir}")
+                    return dec(False)
             clus = self._cluster_exposure(sym, sign)
             room = r.max_corr_cluster * eq - clus
             if qty * px > room + 1e-9:
@@ -209,6 +221,20 @@ class RiskEngine:
         if not reasons:
             reasons.append("ok")
         return dec(True, out)
+
+    def _correlated_peers(self, sym: str, sign: int) -> list:
+        """Other symbols holding a same-direction position and correlated above the threshold with `sym`."""
+        r = self.cfg.risk
+        tf = self.cfg.strategy.tf
+        base = log_returns(self.view.closes(sym, tf, r.corr_window + 1))
+        out = []
+        for s, p in self.pf.positions.items():
+            if s == sym or not p.qty or (p.qty > 0) != (sign > 0):
+                continue
+            c = correlation(base, log_returns(self.view.closes(s, tf, r.corr_window + 1)))
+            if c is not None and c >= r.corr_threshold:
+                out.append(s)
+        return sorted(out)
 
     def _cluster_exposure(self, sym: str, sign: int) -> float:
         """Exposure in the same direction in assets correlated above the threshold (including this one)."""

@@ -24,7 +24,9 @@ from .core.store import StateStore, atomic_write_json
 from .data.feed import BarAssembler
 from .data.hyperliquid import HyperliquidREST, HyperliquidWS
 from .data.recorder import TickRecorder
+from .obs.control import Control
 from .obs.live import LiveWriter
+from .obs.telegram_bot import CommandCenter, Poller, TelegramClient, performance_text
 from .obs.report import DailyReport
 from .recovery import apply_record, empty_state, trim
 from .system import System
@@ -59,9 +61,10 @@ class PaperEngine:
         names = [m for m in cfg.markets if m in MARKETS]
         self.rest = HyperliquidREST({m: MARKETS[m][0] for m in names})
         self.instruments = self.rest.instruments({m: MARKETS[m][2] for m in names})
+        self.control = Control(os.path.join(d, "control.json"))
         self.sys = System(cfg, self.clock.now, self.instruments, list(self.instruments),
                           record=self._record, audit_dir=os.path.join(d, "audit"),
-                          venue_state=os.path.join(d, "venue_paper.json"))
+                          venue_state=os.path.join(d, "venue_paper.json"), paused=self.control.paused)
         self.q: "queue.Queue" = queue.Queue()
         tf = cfg.strategy.tf
         self.ws = HyperliquidWS({m: MARKETS[m][0] for m in self.instruments}, tf, self.q, book_every_ms=0,
@@ -75,6 +78,15 @@ class PaperEngine:
         self.report = DailyReport(self.sys.bus, os.path.join(d, "report_state.json"), cfg.equity)
         self.live = LiveWriter(d)
         self.halt_info = None
+        self.flatten_pending, self.flatten_tries, self.last_flatten = "", 0, 0
+        self.commands: "queue.Queue" = queue.Queue()
+        self.poller = self.center = None
+        if cfg.telegram_token and cfg.telegram_chat:
+            client = TelegramClient(cfg.telegram_token)
+            self.poller = Poller(client, cfg.telegram_chat, self.commands, os.path.join(d, "telegram_offset"))
+            self.center = CommandCenter(client, cfg.telegram_chat, self.control, {
+                "panic": self._panic, "report": self._report, "status": self._status_text,
+                "has_market": lambda m: any(i.market == m for i in self.instruments.values())})
         self.last_reconcile = self.last_snapshot = self.last_equity = self.last_funding_hour = 0
         self.started = self.clock.now()
 
@@ -165,6 +177,83 @@ class PaperEngine:
                 self.sys.venue.apply_funding(sym, m["funding"], mark)
 
     # ------------------------------------------------------------ loop
+    # ------------------------------------------------------------ Telegram command center
+    def _panic(self) -> dict:
+        now = self.clock.now()
+        n = self.sys.oms.cancel_all("panic close from Telegram") + self.sys.venue.cancel_all("panic close from Telegram")
+        held = [s for s, p in self.sys.pf.positions.items() if p.qty != 0]
+        self._start_flatten("panic close from Telegram", now)
+        self.sys.bus.publish(Alert("critical", f"PANIC CLOSE from Telegram: {n} orders canceled, closing {len(held)} "
+                                               f"positions, trading paused", now, "panic"))
+        return {"orders": n, "positions": len(held)}
+
+    def _start_flatten(self, reason: str, now: int) -> None:
+        self.flatten_pending, self.flatten_tries, self.last_flatten = reason, 1, now
+        self.sys.bus.publish(Flatten(reason=reason, t=now))
+
+    def _ensure_flat(self, now: int) -> None:
+        """A closing order is an IOC capped near the touch; in a fast market it can expire unfilled. Keep sending
+        new ones at the new price every few seconds until nothing is left, and say so if it can't be done."""
+        if not self.flatten_pending:
+            return
+        held = [s for s, p in self.sys.pf.positions.items() if p.qty != 0]
+        if not held:
+            self.sys.bus.publish(Alert("info", f"all positions closed ({self.flatten_pending})", now, "flat-done"))
+            self.flatten_pending = ""
+            return
+        busy = any(a["active"] for a in self.sys.oms.algos.values() if a["symbol"] in held)
+        if busy or now - self.last_flatten < 5_000:
+            return
+        if self.flatten_tries >= 60:
+            self.sys.bus.publish(Alert("critical", f"could not close {', '.join(held)} after 60 tries "
+                                                   f"({self.flatten_pending}) - check the market", now, "flat-fail"))
+            self.flatten_pending = ""
+            return
+        self.flatten_tries += 1
+        self.last_flatten = now
+        self.sys.bus.publish(Flatten(reason=self.flatten_pending, t=now))
+
+    def _equity_points(self, days: int = 30) -> list:
+        path = os.path.join(self.cfg.data_dir, "equity.jsonl")
+        since = self.clock.now() - days * 86_400_000
+        out = []
+        if os.path.exists(path):
+            with open(path) as f:
+                for line in f:
+                    try:
+                        t, e = json.loads(line)
+                    except ValueError:
+                        continue
+                    if t >= since:
+                        out.append([t, e])
+        return out
+
+    def _report(self) -> str:
+        pf = self.sys.pf
+        pos = {s: {"upnl": p.unrealized(pf.marks.get(s, float(p.avg_px)))} for s, p in pf.positions.items() if p.qty}
+        eq = pf.equity()
+        spot = any(i.market == "spot" for i in self.instruments.values())
+        balances = {"العقود الآجلة (تجريبي)": eq}
+        if spot:
+            balances["السبوت (تجريبي)"] = 0.0
+        return performance_text(self.sys.venue.closed, self._equity_points(), eq, self.cfg.equity, pos, balances,
+                                self.clock.now())
+
+    def _status_text(self) -> str:
+        pf = self.sys.pf
+        lines = [f"📈 رأس المال {pf.equity():,.2f}$ (تجريبي) · الإطار {self.cfg.strategy.tf}"]
+        held = [(s, p) for s, p in pf.positions.items() if p.qty]
+        for s, p in held:
+            mark = pf.marks.get(s, float(p.avg_px))
+            lines.append(f"  {s}: {'شراء' if p.qty > 0 else 'بيع'} {abs(p.qty)} · ربح مفتوح {p.unrealized(mark):+,.2f}$")
+        if not held:
+            lines.append("ما فيه مراكز مفتوحة")
+        for m, name in (("futures", "العقود الآجلة"), ("spot", "السبوت")):
+            lines.append(f"{name}: {'⏸️ موقف' if self.control.paused(m) else '▶️ شغّال'}")
+        lines.append(f"وقف الخسارة: {self.sys.risk.state.get('kill') or 'مطفي'} · "
+                     f"الوضع الآمن: {self.sys.oms.safe_mode or 'مطفي'} · الحارس: {(self.halt_info or {}).get('reason') or 'تمام'}")
+        return "\n".join(lines)
+
     def _heartbeat(self, now: int) -> None:
         atomic_write_json(os.path.join(self.cfg.data_dir, "engine_heartbeat.json"), {"t": now, "pid": os.getpid()})
 
@@ -187,6 +276,8 @@ class PaperEngine:
         self.warm_up()
         self.sys.oms.reconcile()
         self.ws.start()
+        if self.poller:
+            self.poller.start()
         eq = self.sys.pf.equity()
         self.sys.bus.publish(Alert("info", f"paper engine started · {len(self.instruments)} markets · "
                                            f"{self.cfg.strategy.tf} trend strategy · equity ${eq:,.2f} · "
@@ -237,6 +328,15 @@ class PaperEngine:
             n = self.sys.oms.cancel_all("market data disconnected")
             self.sys.bus.publish(Alert("error", f"market data down {self.cfg.risk.disconnect_cancel_s:.0f}s: "
                                                 f"canceled {n} working orders", now, "disconnect"))
+        while self.center:
+            try:
+                cmd = self.commands.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                log.info("telegram command: %s", self.center.handle(cmd, now))
+            except Exception:
+                log.exception("telegram command failed")
         if now - self.last_heartbeat >= 10_000:
             self.last_heartbeat = now
             self._heartbeat(now)
@@ -251,9 +351,10 @@ class PaperEngine:
         if halt and not self.halted:
             self.halted = True
             self.sys.bus.publish(Alert("critical", f"external halt: {halt.get('reason')} - closing positions", now, "halt"))
-            self.sys.bus.publish(Flatten(reason=f"external halt: {halt.get('reason')}", t=now))
+            self._start_flatten(f"external halt: {halt.get('reason')}", now)
         elif not halt:
             self.halted = False
+        self._ensure_flat(now)
         if now - self.last_equity >= 60_000:
             self.last_equity = now
             self.live.equity(now, self.sys.mark_equity(now))

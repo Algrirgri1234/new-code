@@ -35,7 +35,8 @@ class System:
     def __init__(self, cfg: EngineCfg, now: Callable[[], int], instruments: Dict[str, Instrument], symbols: List[str],
                  record: Optional[Callable[[str, dict], None]] = None, audit_dir: Optional[str] = None,
                  audit_memory: bool = False, venue_state: Optional[str] = None, bar_mode: bool = False,
-                 force_algo: Optional[str] = None, alert_send=None, raise_errors: bool = False, venue=None):
+                 force_algo: Optional[str] = None, alert_send=None, raise_errors: bool = False, venue=None,
+                 paused: Optional[Callable[[str], str]] = None):
         self.cfg, self.now = cfg, now
         self.symbols = [s for s in symbols if s in instruments]
         self.inst = instruments
@@ -47,7 +48,8 @@ class System:
                                          state_path=venue_state, bar_mode=bar_mode)
         # risk engine and OMS reference each other through callbacks only
         self.risk = RiskEngine(cfg, self.bus, self.pf, instruments, self.view, now,
-                               approve=lambda intent, qty: self.oms.submit(intent, qty), record=self._rec)
+                               approve=lambda intent, qty: self.oms.submit(intent, qty), record=self._rec,
+                               paused=paused)
         self.oms = OMS(cfg.exec, self.bus, now, self.venue, instruments, self.pf, self.risk.books, record=self._rec,
                        force_algo=force_algo)
         self.liquidity = LiquidityMonitor()
