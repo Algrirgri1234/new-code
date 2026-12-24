@@ -126,6 +126,36 @@ def main() -> None:
           f"turnover {turn / max(yrs, 1e-9):.0f}x/yr · {trades} position changes")
     print("MONTE CARLO: " + fmt_mc(monte_carlo(daily_returns([(oos[0][0], 1.0)] + oos))))
 
+    # live settings: the same selection, on the most recent training window (ends now), like the next test window
+    tr0, ts = len(times) - args.train * bars_day, len(times)
+    rho = avg_corr(rets, tr0, ts)
+    best, best_sh, best_beta = None, -1e18, 0.0
+    for g in grid:
+        p = {**base, **g}
+        f = data["feats"][tuple(g["lookbacks"])]
+        parts = [calibrate_parts(f[s], [x or 0.0 for x in data["closes"][s]], g["lookbacks"], p["horizon"], tr0, ts, warm)
+                 for s in data["syms"]]
+        den = sum(d for _, d in parts)
+        beta = sum(n for n, _ in parts) / den if den > 0 else 0.0
+        res = simulate(data, p, risk, {s: beta for s in data["syms"]}, tr0, ts, warm, args.cost, rho)
+        sh = stats(res["curve"], args.tf, args.train / 365)["sharpe"] if res["trades"] else -1e9
+        if sh > best_sh:
+            best, best_sh, best_beta = g, sh, beta
+    lines = [f"ENGINE_TF={args.tf}", f"ENGINE_STRATEGY_ER_MIN={best['er_min']}",
+             "ENGINE_STRATEGY_LOOKBACKS=" + ",".join(str(x) for x in best["lookbacks"]),
+             f"ENGINE_STRATEGY_EDGE_BETA={max(best_beta, 0.0):.4f}"]
+    if k > 1:
+        lines += [f"ENGINE_STRATEGY_ER_WINDOW={st.er_window * k}", f"ENGINE_STRATEGY_HORIZON_BARS={st.horizon_bars * k}",
+                  f"ENGINE_STRATEGY_VOL_HALFLIFE={st.vol_halflife * k}", f"ENGINE_STRATEGY_VOL_PCT_WINDOW={st.vol_pct_window * k}",
+                  f"ENGINE_STRATEGY_WARMUP_BARS={st.warmup_bars * k}", f"ENGINE_RISK_RESIZE_EVERY_BARS={r.resize_every_bars * k}",
+                  f"ENGINE_RISK_CORR_WINDOW={r.corr_window * k}"]
+    out = os.path.join(cfg.data_dir, f"recommended_{args.tf}{'' if k == 1 else f'_x{k}'}.env")
+    os.makedirs(cfg.data_dir, exist_ok=True)
+    with open(out, "w") as fh:
+        fh.write("\n".join(lines) + "\n")
+    print(f"\nLIVE SETTINGS from the last {args.train} days (train Sharpe {best_sh:+.2f}): " + " ".join(lines))
+    print(f"saved to {os.path.relpath(out, ROOT)}")
+
 
 if __name__ == "__main__":
     main()

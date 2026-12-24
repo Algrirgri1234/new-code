@@ -21,6 +21,7 @@
 #   bash engine.sh research-show TF        its progress / result
 #   bash engine.sh set-tf TF       switch the paper engine to timeframe TF (writes .env, restarts it)
 #   bash engine.sh screen [args]   fast walk-forward screen (seconds to minutes), e.g. screen --tf 1h --years 2
+#   bash engine.sh apply NAME      apply engine_data/recommended_NAME.env (from screen) to the paper engine, restart
 #   bash engine.sh dashboard-install   live web page (read-only) over an HTTPS tunnel; the link goes to Telegram
 #   bash engine.sh dashboard-status | dashboard-link (send the link again) | dashboard-newkey (new secret, old links die)
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -216,6 +217,18 @@ UNIT
   screen)
     pkill -f "engine.research " 2>/dev/null
     nice -n 15 "$PY" -u -m engine.research_fast "${@:2}"
+    ;;
+  apply)
+    F="$DIR/engine_data/recommended_${2:-1h}.env"
+    [ -f "$F" ] || { echo "no $F - run the screen first"; exit 1; }
+    touch "$DIR/.env"; cp "$DIR/.env" "$DIR/.env.bak"
+    KEYS=$(cut -d= -f1 "$F" | paste -sd'|')
+    grep -Ev "^($KEYS)=" "$DIR/.env" > "$DIR/.env.tmp"; cat "$F" >> "$DIR/.env.tmp"
+    if ! "$PY" -c "from dotenv import dotenv_values; import os; os.environ.update({k: v for k, v in dotenv_values('$DIR/.env.tmp').items() if v is not None}); from engine.config import load; c = load(); print('settings ok:', c.strategy.tf, c.strategy.lookbacks, c.strategy.er_min, c.strategy.edge_beta)"; then
+      rm -f "$DIR/.env.tmp"; echo "settings refused - nothing changed"; exit 1
+    fi
+    mv "$DIR/.env.tmp" "$DIR/.env"
+    sudo systemctl restart quant-engine && echo "paper engine restarted with $(basename "$F") (old settings in .env.bak)"
     ;;
   research-bg)
     TF="${2:-1h}"; shift 2
