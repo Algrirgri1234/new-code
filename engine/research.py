@@ -23,9 +23,21 @@ def main() -> None:
     ap.add_argument("--test", type=int, default=90)
     ap.add_argument("--markets", default="")
     ap.add_argument("--no-stress", action="store_true", help="skip the doubled-costs rerun")
+    ap.add_argument("--scale", type=int, default=1,
+                    help="multiply every window counted in bars: on 1h, --scale 4 is the 4h strategy re-checked hourly")
     args = ap.parse_args()
     cfg = load()
     tf = cfg.strategy.tf
+    grid = None
+    if args.scale > 1:
+        k, st = args.scale, cfg.strategy
+        st.lookbacks = [x * k for x in st.lookbacks]
+        st.er_window, st.horizon_bars, st.vol_halflife = st.er_window * k, st.horizon_bars * k, st.vol_halflife * k
+        st.vol_pct_window, st.warmup_bars = st.vol_pct_window * k, st.warmup_bars * k
+        cfg.risk.resize_every_bars *= k
+        cfg.risk.corr_window *= k
+        grid = {"er_min": [0.15, 0.25, 0.35], "lookbacks": [[x * k for x in lb] for lb in ([6, 18, 42, 90], [18, 42, 90, 180])]}
+        print(f"windows x{k}: lookbacks {st.lookbacks} bars of {tf}", flush=True)
     hist = BinanceHistory(os.path.join(ROOT, "data", "binance"))
     end = int(time.time() * 1000)
     start = end - int(args.years * 365 * 86_400_000)
@@ -49,7 +61,7 @@ def main() -> None:
         print(f"  {name}: {len(bs)} candles from {time.strftime('%Y-%m-%d', time.gmtime(bs[0].t / 1000))}, "
               f"{len(funding[name])} funding payments", flush=True)
     print(f"\nwalk-forward: train {args.train} days -> test {args.test} days, rolling\n", flush=True)
-    res = walk_forward(cfg, bars, inst, funding, train_days=args.train, test_days=args.test,
+    res = walk_forward(cfg, bars, inst, funding, train_days=args.train, test_days=args.test, grid=grid,
                        log=lambda s: print(s, flush=True))
     print("\nOUT-OF-SAMPLE (only the test windows, stitched):")
     print("  " + fmt(res["oos"]))
@@ -68,7 +80,7 @@ def main() -> None:
     stress = None
     if not args.no_stress:
         print("\nSTRESS: fees x2, slippage x2, latency x4 ...", flush=True)
-        rs = walk_forward(stressed(cfg), bars, inst, funding, train_days=args.train, test_days=args.test,
+        rs = walk_forward(stressed(cfg), bars, inst, funding, train_days=args.train, test_days=args.test, grid=grid,
                           log=lambda s: None)
         stress = rs["oos"]
         print("  " + fmt(stress))

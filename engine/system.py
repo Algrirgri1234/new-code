@@ -40,7 +40,7 @@ class System:
         self.symbols = [s for s in symbols if s in instruments]
         self.inst = instruments
         self.bus = EventBus(raise_errors=raise_errors)
-        self.view = HistoryView(now)
+        self.view = HistoryView(now, maxlen=max(800, cfg.strategy.warmup_bars + max(cfg.strategy.lookbacks) + 50))
         self.pf = Portfolio(cash=cfg.equity)
         self.record = record or (lambda kind, data: None)
         self.venue = venue or PaperVenue(cfg.exec, self.bus, now, instruments, cash=cfg.equity,

@@ -30,7 +30,7 @@ def calibrate_beta(cfg: EngineCfg, bars: Dict[str, List[Bar]], start: int, end: 
     num = den = 0.0
     for sym, bs in bars.items():
         clock = [0]
-        view = HistoryView(lambda: clock[0])
+        view = HistoryView(lambda: clock[0], maxlen=max(800, sc.warmup_bars + max(sc.lookbacks) + 50))
         closes = [b.c for b in bs]
         for i, b in enumerate(bs):
             clock[0] = b.t + step
